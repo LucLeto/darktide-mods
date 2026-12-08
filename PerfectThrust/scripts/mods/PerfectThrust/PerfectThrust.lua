@@ -219,7 +219,8 @@ end
 -- ----------------------------------------------------------------------------
 
 -- The ring HUD element, with the crosshair's visibility groups. Like the crosshair it ignores the
--- HUD scale option, so it always fits around the crosshair.
+-- HUD scale option, so it always fits around the crosshair. DMF also adds it to the spectator HUD,
+-- where these groups follow the spectated player; the element checks its HUD's player itself.
 mod:register_hud_element({
     class_name = "HudElementPerfectThrust",
     filename = "PerfectThrust/scripts/mods/PerfectThrust/ui/PerfectThrust_hud_element",

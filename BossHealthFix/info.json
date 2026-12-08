@@ -1,6 +1,6 @@
 {
   "name": "Boss Health Fix",
-  "description": "Prevents a boss health bar crash that can occur on non-host clients when several bosses die or despawn in quick succession (\"Cannot access property current_health_percent on destroyed object of type HuskHealthExtension\", since 1.13.3 \"Cannot access property boss_is_depleted_interrupter on destroyed object of type BossExtension\"). Stale entries are removed before the vanilla boss health bar updates; living bosses and the vanilla bars are unchanged.",
+  "description": "Removes stale boss entries from the vanilla boss health bar before it updates. Up to Darktide 1.13.4 they crashed non-host clients when several bosses died or despawned in quick succession (\"Cannot access property current_health_percent on destroyed object of type HuskHealthExtension\", from 1.13.3 \"Cannot access property boss_is_depleted_interrupter on destroyed object of type BossExtension\"). Since 1.14.0 they no longer crash the game but can leave a stale bar behind and cause errors in other boss health bar mods. Living bosses and the vanilla bars are unchanged.",
   "version": "1.0.1",
   "author": "LucLeto",
   "source": "https://github.com/LucLeto/darktide-mods-boss-health-fix",

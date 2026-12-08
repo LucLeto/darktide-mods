@@ -13,10 +13,12 @@
 -- once they are at their maximum. Each of the two rings has its own display mode, crosshair
 -- following, size, position, READY pulse and colours (amber charging, lime heavy attack available,
 -- green READY and the white auto-release marker of the melee ring by default); the element applies
--- the settings of the ring it shows. Colours and geometry are only rewritten when the lit count,
--- the READY or heavy attack state, the pulse colour phase, the marker segment, the shown ring or
--- the settings change; when only the marker moves, only the segment it leaves and the one it
--- reaches are rewritten. With its `follow_crosshair` setting on, the shown
+-- the settings of the ring it shows. It feeds the trackers only in a HUD whose player is the local
+-- player: DMF also adds it to the spectator HUD of another player, where it clears both trackers
+-- once when created and then stays hidden. Colours and geometry are only rewritten when the lit
+-- count, the READY or heavy attack state, the pulse colour phase, the marker segment, the shown
+-- ring or the settings change; when only the marker moves, only the segment it leaves and the one
+-- it reaches are rewritten. With its `follow_crosshair` setting on, the shown
 -- ring moves with the game's crosshair as camera sway, weapon sway and recoil move it, on top of
 -- its offset settings.
 --
@@ -262,6 +264,7 @@ local HudElementPerfectThrust = class("HudElementPerfectThrust", "HudElementBase
 -- ----------------------------------------------------------------------------
 
 --- Initialises the element, hidden, and applies the current settings.
+-- Records whether its HUD's player is the local player; if not, it ends any tracked windup or aim.
 -- tab: parent HUD that owns the element
 -- int: draw_layer element draw layer
 -- number: start_scale initial UI scale
@@ -270,6 +273,20 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
 
     -- Keep charge/keystone state and ring animations frame-accurate when UIThrottle (https://www.nexusmods.com/warhammer40kdarktide/mods/1386) is installed.
     self._ui_throttle_exempt = true
+
+    -- DMF adds the element to every HUD, also the spectator HUD of another player. Only a HUD whose
+    -- player is the local player feeds the trackers; a HUD keeps its player for life and every
+    -- spectated player gets a new HUD, so this is decided once. Any other HUD ends what the
+    -- trackers still hold from before the local player's death, once, and never shows the ring.
+    local player_manager = Managers.player
+    local local_player = player_manager and player_manager:local_player_safe(1)
+
+    self._local_hud = local_player ~= nil and parent:player() == local_player
+
+    if not self._local_hud then
+        Tracker.reset("spectating")
+        AimTracker.reset("spectating")
+    end
 
     self._radius = 32
     self._thickness = 3
@@ -310,7 +327,8 @@ HudElementPerfectThrust._clear_render_cache = function (self)
 end
 
 --- Updates the ring from the tracker once per frame.
--- A tracked windup always takes the ring; without one, the aim tracker is refreshed while the
+-- In a HUD whose player is not the local player (see `init`) it does nothing. A tracked windup
+-- always takes the ring; without one, the aim tracker is refreshed while the
 -- `show_ads_blessings` setting is on, which costs one component check while not aiming. With the
 -- setting off and no windup this costs one check, as before. It hides the ring when there is
 -- nothing to show (or, in that ring's `ready_only` mode, until READY), starts over as a new ring
@@ -326,6 +344,10 @@ end
 -- param: input_service input service
 HudElementPerfectThrust.update = function (self, dt, t, ui_renderer, render_settings, input_service)
     HudElementPerfectThrust.super.update(self, dt, t, ui_renderer, render_settings, input_service)
+
+    if not self._local_hud then
+        return
+    end
 
     local settings = mod._settings
     local source, visible, fill, ready, heavy_available, marker

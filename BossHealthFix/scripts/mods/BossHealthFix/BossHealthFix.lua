@@ -2,16 +2,21 @@
 -- DMF runs this file as the `mod_script` named in `BossHealthFix.mod`; `BossHealthFix_data.lua`
 -- and `BossHealthFix_localization.lua` are loaded by DMF from the same declaration.
 --
--- Vanilla `HudElementBossHealth.update` only checks `ALIVE[unit]` before it reads
--- `target.health_extension`. A dead boss stays alive as a ragdoll unit after its extensions have
--- been removed, so a target that is still listed after its health extension was destroyed crashes
--- the update with "Cannot access property current_health_percent on destroyed object of type
--- HuskHealthExtension". Reported on non-host clients with more bosses than visible health bars.
+-- Vanilla `HudElementBossHealth` removes a target only on its boss's `boss_encounter_end`, which
+-- `BossExtension.destroy` fires before the health extension is removed. `event_boss_encounter_end`
+-- can promote a queued boss that is itself being removed, so its new target outlives its
+-- extensions and no further event removes it. A dead boss stays alive as a ragdoll unit after its
+-- extensions have been removed. Up to 1.13.4 the next update read the stale target's extensions
+-- behind only `ALIVE[unit]` and crashed ("Cannot access property current_health_percent on
+-- destroyed object of type HuskHealthExtension", from 1.13.3 "... boss_is_depleted_interrupter
+-- ... BossExtension"). Since 1.14.0 the update reads them only while `HEALTH_ALIVE[unit]`, so the
+-- target no longer crashes but stays as a ghost: it holds a bar slot, shifts the layout, keeps the
+-- HUD active, and other mods' `hook_safe` code that reads its extensions still errors on it.
 --
 -- A `hook` on `update` drops such targets from `_active_targets_array`, `_active_targets_by_unit`
 -- and `_queued_targets` before vanilla runs, then calls the original update unchanged. Promoting
 -- queued bosses stays with vanilla `event_boss_encounter_end`. This is a defensive workaround:
--- remove the mod once Fatshark fixes the boss HUD.
+-- remove the mod once Fatshark stops the self-promotion.
 -- module: BossHealthFix
 -- author: LucLeto
 local mod = get_mod("BossHealthFix")

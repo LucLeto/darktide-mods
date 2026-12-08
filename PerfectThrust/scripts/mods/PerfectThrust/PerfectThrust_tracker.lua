@@ -1106,8 +1106,10 @@ end
 
 --- Updates the tracked effects and returns what the ring should show.
 -- Called by the HUD element every frame while a windup is tracked. Stops tracking first when the
--- weapon_action component no longer runs the tracked windup or the player unit is gone, which
--- covers a missed finish, a cancel, a weapon switch, death and rollbacks.
+-- player unit is gone or the weapon_action component no longer runs the tracked windup, which
+-- covers a missed finish, a cancel, a weapon switch, death and rollbacks. The unit is checked
+-- first, so the cached component of a despawned unit is never read; it keeps the windup's values,
+-- so only `ALIVE` would end such a windup anyway.
 --
 -- An effect is confirmed once it has started stacking during this windup, and only confirmed
 -- effects count. Each one contributes a fill fraction; the ring shows the lowest, so READY waits
@@ -1146,7 +1148,7 @@ Tracker.refresh = function (timing_mode)
     local weapon_action_component = state.weapon_action_component
     local alive_units = ALIVE
 
-    if weapon_action_component.current_action_name ~= state.action_name or weapon_action_component.start_t ~= state.start_t or not alive_units or not alive_units[state.unit] then
+    if not alive_units or not alive_units[state.unit] or weapon_action_component.current_action_name ~= state.action_name or weapon_action_component.start_t ~= state.start_t then
         _debug_finish("action ended")
         _reset_state()
 
@@ -1368,8 +1370,14 @@ Tracker.fill = function ()
     return state.fill
 end
 
---- Stops tracking; used on game state changes and when the mod is enabled or disabled.
-Tracker.reset = function ()
+--- Stops tracking; used on game state changes, when the mod is enabled or disabled and when the
+-- HUD element is created in a HUD whose player is not the local player.
+-- ?string: reason why a tracked windup ended, for the debug output; omitted, nothing is written
+Tracker.reset = function (reason)
+    if reason and state.active then
+        _debug_finish(reason)
+    end
+
     _reset_state()
 end
 

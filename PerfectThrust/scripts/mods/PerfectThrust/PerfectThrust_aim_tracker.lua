@@ -16,10 +16,11 @@
 -- formula on them, so the `timing_mode` setting does not apply to aiming.
 --
 -- Loaded by `PerfectThrust.lua` through `mod:io_dofile` and stored as `mod._aim_tracker`. The HUD
--- element calls `refresh` with the local player's extensions once per frame while no melee windup
--- is tracked and the `show_ads_blessings` setting is on. The active buffs are scanned once per aim,
--- when alternate fire starts or the wielded slot changes. Only game state is read, and all state
--- lives in module locals with preallocated tables, so nothing is allocated per frame.
+-- element of a HUD whose player is the local player calls `refresh` with that player's extensions
+-- once per frame while no melee windup is tracked and the `show_ads_blessings` setting is on. The
+-- active buffs are scanned once per aim, when alternate fire starts or the wielded slot changes.
+-- Only game state is read, and all state lives in module locals with preallocated tables, so
+-- nothing is allocated per frame.
 -- module: PerfectThrust_aim_tracker
 -- author: LucLeto
 local mod = get_mod("PerfectThrust")
@@ -308,13 +309,27 @@ end
 -- Aim tracking
 -- ----------------------------------------------------------------------------
 
+--- Ends an open aim whose alternate fire start time or last shot time is not a number.
+-- treturn: bool false, the ring is not visible
+-- treturn: number fill fraction 0
+-- treturn: bool false, not READY
+local function _end_untimed_aim()
+    if state.active then
+        _debug_finish("timing unavailable")
+        _reset_session()
+    end
+
+    return false, 0, false
+end
+
 --- Starts tracking an aim and finds its blessings.
 -- Scans the active buffs once and keeps the aiming blessings of the wielded slot; like the game's
 -- own stat check, blessings of a weapon that is not wielded do not count.
 -- ?tab: buff_extension the local player's buff extension
 -- number: start_t alternate fire's start time
+-- number: fire_last_t time of the last shot
 -- string: wielded_slot the wielded inventory slot
-local function _start_session(buff_extension, start_t, wielded_slot)
+local function _start_session(buff_extension, start_t, fire_last_t, wielded_slot)
     local buffs = buff_extension and buff_extension.buffs and buff_extension:buffs()
     local debug_logging = mod._settings.debug_logging
     local count = 0
@@ -355,8 +370,6 @@ local function _start_session(buff_extension, start_t, wielded_slot)
         end
     end
 
-    local fire_last_t = state.action_shoot_component.fire_last_t
-
     state.active = true
     state.start_t = start_t
     state.wielded_slot = wielded_slot
@@ -389,7 +402,11 @@ end
 -- reached its maximum, so with two blessings it follows the slower one. Before READY the ring
 -- fills with `elapsed` over the slowest blessing's time to its maximum; once READY, it stays full
 -- until the next shot.
--- ?tab: player_extensions the HUD's player extensions, with `unit_data` and `buff`
+--
+-- Alternate fire's start time and the last shot's time must be numbers before an aim starts or any
+-- step is counted; another player's unit replicates neither. Without them nothing is shown and an
+-- open aim ends.
+-- ?tab: player_extensions the local player's extensions, with `unit_data` and `buff`
 -- treturn: bool whether the ring should be visible
 -- treturn: number fill fraction from 0 to 1
 -- treturn: bool whether every tracked blessing is at its maximum
@@ -424,12 +441,19 @@ AimTracker.refresh = function (player_extensions)
     local wielded_slot = state.inventory_component.wielded_slot
 
     if not state.active or start_t ~= state.start_t or wielded_slot ~= state.wielded_slot then
+        local fire_last_t = state.action_shoot_component.fire_last_t
+
+        -- Husks of other players do not replicate these times; without them no step can be counted.
+        if type(start_t) ~= "number" or type(fire_last_t) ~= "number" then
+            return _end_untimed_aim()
+        end
+
         if state.active then
             _debug_finish(wielded_slot ~= state.wielded_slot and "weapon switched" or "ADS restarted")
             _reset_session()
         end
 
-        _start_session(player_extensions.buff, start_t, wielded_slot)
+        _start_session(player_extensions.buff, start_t, fire_last_t, wielded_slot)
     end
 
     local count = state.effect_count
@@ -439,6 +463,11 @@ AimTracker.refresh = function (player_extensions)
     end
 
     local fire_last_t = state.action_shoot_component.fire_last_t
+
+    if type(fire_last_t) ~= "number" then
+        return _end_untimed_aim()
+    end
+
     local check_t = fire_last_t > start_t and fire_last_t or start_t
 
     if check_t ~= state.check_t then
@@ -510,8 +539,14 @@ AimTracker.is_tracking = function ()
 end
 
 --- Stops tracking and forgets the cached components; used on game state changes, when the mod is
--- enabled or disabled and when the `show_ads_blessings` setting is turned off.
-AimTracker.reset = function ()
+-- enabled or disabled, when the `show_ads_blessings` setting is turned off and when the HUD
+-- element is created in a HUD whose player is not the local player.
+-- ?string: reason why an open aim ended, for the debug output; omitted, nothing is written
+AimTracker.reset = function (reason)
+    if reason then
+        _debug_finish(reason)
+    end
+
     _reset_state()
 end
 
