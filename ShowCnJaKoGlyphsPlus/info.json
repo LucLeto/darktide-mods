@@ -1,0 +1,11 @@
+{
+  "name": "Show CJK Glyphs +",
+  "description": "Adds Chinese, Japanese, Korean, Cyrillic and other supported glyphs to Warhammer 40,000: Darktide without changing the selected game language. It adds Darktide's bundled Chinese, Japanese and Korean fonts to the active language's font fallbacks, in a configurable priority order. A maintained continuation of Show CJK Glyphs by unifyh.",
+  "version": "2.1.2",
+  "author": "LucLeto",
+  "homepage": "https://www.nexusmods.com/warhammer40kdarktide/mods/1113",
+  "source": "https://github.com/LucLeto/darktide-mods-show-cjk-glyphs-plus",
+  "funding": {
+    "kofi": "https://ko-fi.com/lucleto"
+  }
+}
