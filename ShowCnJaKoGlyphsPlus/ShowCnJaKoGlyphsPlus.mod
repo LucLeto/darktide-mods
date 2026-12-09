@@ -9,6 +9,6 @@ return {
         })
     end,
     packages = {},
-    version = "2.1.1",
+    version = "2.1.2",
     mod_id = "1113",
 }
