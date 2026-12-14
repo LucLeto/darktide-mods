@@ -7,9 +7,10 @@
 -- `PerfectKeystones_ring_settings.lua`, stored as `mod._ring_settings`, and each keystone's settings
 -- from `PerfectKeystones_registry.lua`, stored as `mod._registry`. Loads the tracker
 -- (`PerfectKeystones_tracker.lua`) as `mod._tracker`, which the HUD element polls once per frame.
--- No game function is hooked: the mod only reads the local player's buffs, components and ability
--- charges, and never changes buffs, cooldowns, inputs or any other gameplay state. Registers the
--- ring HUD element (`ui/PerfectKeystones_hud_element.lua`).
+-- The mod only reads the local player's buffs, components, ability charges and Faith, and never
+-- changes buffs, cooldowns, inputs or any other gameplay state. Its one hook is a read-only
+-- `hook_safe` that reports ability uses to the tracker, as no buff or event shows a client its own
+-- Acts of Faith. Registers the ring HUD element (`ui/PerfectKeystones_hud_element.lua`).
 -- module: PerfectKeystones
 -- author: LucLeto
 local mod = get_mod("PerfectKeystones")
@@ -104,6 +105,20 @@ end
 mod._tracker = mod:io_dofile("PerfectKeystones/scripts/mods/PerfectKeystones/PerfectKeystones_tracker")
 
 local Tracker = mod._tracker
+
+--- Reports every ability use to the tracker, which keeps those of the bound player. Sainted
+-- Reliquae's empowered timer restarts on each repeated Act and lives only on the server, and an Act
+-- that keeps the mode changes no buff a client sees, so this call is the only way to notice them.
+-- `hook_safe` runs after the game's function and cannot change what it does; DMF hooks the class
+-- once it is loaded. Like the game's `on_ability_used`, a use without an equipped ability of that
+-- type is skipped.
+mod:hook_safe("PlayerUnitAbilityExtension", "consume_ability_usage_cost", function (self, ability_type)
+    local equipped_abilities = self._equipped_abilities
+
+    if equipped_abilities and equipped_abilities[ability_type] then
+        Tracker.on_ability_used(self._unit, ability_type)
+    end
+end)
 
 -- ----------------------------------------------------------------------------
 -- DMF callbacks

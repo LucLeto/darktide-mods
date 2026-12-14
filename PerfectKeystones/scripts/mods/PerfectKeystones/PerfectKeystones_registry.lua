@@ -1,6 +1,7 @@
 --- Keystone registry of Perfect Keystones; every tracked keystone as plain data.
--- Lists all 25 keystones of the seven archetypes as the talent trees of game version 1.13.2 define
--- them (nodes with `type = "keystone"`): 23 that draw a ring and two Arbitrator companion
+-- Lists all 28 keystones of the eight archetypes as the talent trees of game version 1.14.0 define
+-- them (nodes with `type = "keystone"`), plus the Sister Novitiate's Miraculous Resilience, a
+-- regular talent tracked like Until Death: 27 entries that draw a ring and two Arbitrator companion
 -- specialisations, Go Get 'Em! and Unleashed Brutality, that are recognised but deliberately draw
 -- nothing (`kind = KIND_NONE`). Each entry names the buff templates it reads, how they are read and
 -- where its ring is drawn; the game mechanics behind those readings live in
@@ -20,7 +21,24 @@
 -- resource phase of a hybrid);
 -- `by_slot` for a hybrid whose resource depends on the wielded slot: template by slot name;
 -- `cap` where the effective maximum is read, one of the `CAP_*` values;
--- `active` buff templates of a timed active phase (duration kind, and the active phase of a hybrid);
+-- `cap_field` with `CAP_TEMPLATE_FIELD`: the field of the read buff's template that holds the
+-- maximum;
+-- `active` buff templates of a timed active phase (duration kind, and the active phase of a
+-- hybrid), or of the active effect of an `active_resource` entry;
+-- `proc_window` for a hybrid whose held stacks are all lost together when the read buff's proc
+-- window ends, which every gain refreshes: the window's remaining time drives the shared expiry
+-- highlight;
+-- `modes` for a mode entry: buff templates that mark each mode while it is the current one, in the
+-- game's mode order; `linger` the templates that mark a mode that was left while its effect
+-- lingers, and `empower` the templates of each mode's empowered effect, both in the same order;
+-- `linger_setting` with `linger`: path of the lingering time in the game's `TalentSettings`, as
+-- the lingering templates have no duration of their own;
+-- `act_modes` for a mode entry: the mode each ability type's Act enters, by ability type; an Act of
+-- the current mode's type keeps the mode and restarts its empowered timer;
+-- `empower_setting` with `empower`: path of the empowered time in the game's `TalentSettings`, as
+-- the server keeps that timer to itself;
+-- `fade_setting`, `flash_setting` ids of a mode entry's settings that fade the ring out after a
+-- while and show it again on every Act;
 -- `cooldown_setting`, `visibility_setting`, `gate_setting` ids of the entry's extra settings;
 -- `ring_setting` for an outer ring entry: id of its setting that can move it to the inner ring,
 -- swapping places with the main keystone;
@@ -38,6 +56,10 @@
 -- `TalentSettings`;
 -- `decay_style` `DECAY_STABLE` (stable fill, next stack changes colour) or `DECAY_PROGRESSIVE`
 -- (next stack drains); every current stack-decay keystone has the confirmed stable style.
+--
+-- Every entry that draws a ring also gets an `Apply custom colors` checkbox, `<id>_custom_colors`,
+-- with the ring's own colour settings under it (see `OWN_COLORS`), which the HUD element draws the
+-- ring with while it is on.
 --
 -- Loaded through `mod:io_dofile` by `PerfectKeystones_data.lua`, which builds the archetype groups
 -- from it, and by `PerfectKeystones.lua`, which caches its settings and stores it as
@@ -62,9 +84,12 @@ Registry.KIND_STACK_DISCRETE = "stack_discrete"
 Registry.KIND_HYBRID = "hybrid"
 Registry.KIND_PROC_COOLDOWN = "proc_cooldown"
 Registry.KIND_REPLENISHMENT = "replenishment"
+Registry.KIND_MODE = "mode"
+Registry.KIND_ACTIVE_RESOURCE = "active_resource"
 Registry.KIND_NONE = "none"
 
---- Ring slots: the main keystone inside, Until Death or Lone Wolf in the thin outer ring.
+--- Ring slots: the main keystone inside, Until Death, Lone Wolf or Miraculous Resilience in the
+-- thin outer ring.
 Registry.SLOT_INNER = "inner"
 Registry.SLOT_OUTER = "outer"
 
@@ -74,12 +99,15 @@ Registry.SLOT_OUTER = "outer"
 -- `CAP_MAX_STACKS_CAP` `buff:max_stacks_cap()`, the cap plus extra cap, without the offset;
 -- `CAP_TEMPLATE_DATA` `buff:template_data().max_stacks`, set by the buff's own `start_func`;
 -- `CAP_CHILD_TEMPLATE` `max_stacks` of a parent buff's child template, without the baseline stack;
--- `CAP_TALENT_RESOURCE` the `talent_resource` component's `max_resource`.
+-- `CAP_TALENT_RESOURCE` the `talent_resource` component's `max_resource`;
+-- `CAP_TEMPLATE_FIELD` the field of the buff's template named by the entry's `cap_field`, for a
+-- buff that counts stacks held by another one.
 Registry.CAP_MAX_STACKS = "max_stacks"
 Registry.CAP_MAX_STACKS_CAP = "max_stacks_cap"
 Registry.CAP_TEMPLATE_DATA = "template_data"
 Registry.CAP_CHILD_TEMPLATE = "child_template"
 Registry.CAP_TALENT_RESOURCE = "talent_resource"
+Registry.CAP_TEMPLATE_FIELD = "template_field"
 
 --- Gate conditions: the selected Blitz is wielded.
 Registry.GATE_BLITZ_WIELDED = "blitz_wielded"
@@ -105,6 +133,8 @@ local KIND_STACK_DISCRETE = Registry.KIND_STACK_DISCRETE
 local KIND_HYBRID = Registry.KIND_HYBRID
 local KIND_PROC_COOLDOWN = Registry.KIND_PROC_COOLDOWN
 local KIND_REPLENISHMENT = Registry.KIND_REPLENISHMENT
+local KIND_MODE = Registry.KIND_MODE
+local KIND_ACTIVE_RESOURCE = Registry.KIND_ACTIVE_RESOURCE
 local KIND_NONE = Registry.KIND_NONE
 local SLOT_INNER = Registry.SLOT_INNER
 local SLOT_OUTER = Registry.SLOT_OUTER
@@ -113,6 +143,7 @@ local CAP_MAX_STACKS_CAP = Registry.CAP_MAX_STACKS_CAP
 local CAP_TEMPLATE_DATA = Registry.CAP_TEMPLATE_DATA
 local CAP_CHILD_TEMPLATE = Registry.CAP_CHILD_TEMPLATE
 local CAP_TALENT_RESOURCE = Registry.CAP_TALENT_RESOURCE
+local CAP_TEMPLATE_FIELD = Registry.CAP_TEMPLATE_FIELD
 local DECAY_STABLE = Registry.DECAY_STABLE
 
 --- Settings group of each archetype, in menu order.
@@ -123,7 +154,8 @@ Registry.ARCHETYPES = {
     { name = "psyker", group = "psyker_group" },
     { name = "adamant", group = "adamant_group" },
     { name = "broker", group = "broker_group" },
-    { name = "cryptic", group = "cryptic_group" }
+    { name = "cryptic", group = "cryptic_group" },
+    { name = "dauntless", group = "dauntless_group" }
 }
 
 --- Dropdown options of the ring position settings; the values are the slot names.
@@ -472,6 +504,84 @@ Registry.ENTRIES = {
         visibility_setting = "flensing_protocols_visibility",
         settle = 0.5,
         animate_gains = true
+    },
+    -- Sister Novitiate -------------------------------------------------------
+    {
+        -- The current mode as a full ring in its colour, without a timer; a mode that was left
+        -- lingers as a shrinking arc in its own colour. The icon dummies are only ever added to the
+        -- owner's own buffs, never through coherency, so they mark the player's own mode on a
+        -- client as on a host. The empowered effect is a coherency buff whose timer the server
+        -- keeps, so its countdown is rebuilt from the player's own Acts.
+        id = "spell_slinger",
+        archetype = "dauntless",
+        talent = "dauntless_keystone_spell_slinger",
+        kind = KIND_MODE,
+        slot = SLOT_INNER,
+        detect = { "dauntless_keystone_spell_slinger" },
+        modes = {
+            "dauntless_keystone_spell_slinger_attack_mode_icon_dummy",
+            "dauntless_keystone_spell_slinger_defense_mode_icon_dummy",
+            "dauntless_keystone_spell_slinger_tranquility_mode_icon_dummy"
+        },
+        linger = {
+            "dauntless_keystone_spell_slinger_attack_mode_lingering_display_dummy",
+            "dauntless_keystone_spell_slinger_defense_mode_lingering_display_dummy",
+            "dauntless_keystone_spell_slinger_tranquility_mode_lingering_display_dummy"
+        },
+        empower = {
+            "dauntless_keystone_spell_slinger_attack_mode_empower_increase",
+            "dauntless_keystone_spell_slinger_defense_mode_empower_increase",
+            "dauntless_keystone_spell_slinger_tranquility_mode_empower_increase"
+        },
+        linger_setting = { "dauntless", "keystones", "spell_slinger", "lingering_time" },
+        act_modes = {
+            combat_ability = 1,
+            grenade_ability = 2
+        },
+        empower_setting = { "dauntless", "keystones", "spell_slinger", "empowered_time" },
+        fade_setting = "spell_slinger_fade",
+        flash_setting = "spell_slinger_flash"
+    },
+    {
+        -- The boost after a proc first, otherwise the held stacks, which the parent buff counts
+        -- without the stack buff's baseline. All stacks are lost together when the parent's proc
+        -- window ends, which every staggering hit and block refreshes.
+        id = "radiance",
+        archetype = "dauntless",
+        talent = "dauntless_keystone_radiance",
+        kind = KIND_HYBRID,
+        slot = SLOT_INNER,
+        detect = { "dauntless_keystone_radiance" },
+        active = { "dauntless_keystone_radiance_boost_on_proc" },
+        buffs = { "dauntless_keystone_radiance" },
+        cap = CAP_TEMPLATE_FIELD,
+        cap_field = "radiance_max_stacks",
+        proc_window = true
+    },
+    {
+        -- Stacks from melee kills decay one at a time on a renewable timer; the no-abilities
+        -- modifier raises the cap of the instance.
+        id = "auto_chastise",
+        archetype = "dauntless",
+        talent = "dauntless_keystone_auto_chastise",
+        kind = KIND_STACK_DECAY,
+        slot = SLOT_INNER,
+        detect = { "dauntless_keystone_auto_chastise" },
+        buffs = { "dauntless_keystone_auto_chastise_stack" },
+        cap = CAP_MAX_STACKS_CAP,
+        decay_style = DECAY_STABLE
+    },
+    {
+        -- A regular talent: the protection after a lethal hit, while Faith drains; its fill is the
+        -- remaining Faith. It has no cooldown and no fixed duration.
+        id = "miraculous_resilience",
+        archetype = "dauntless",
+        talent = "dauntless_passive_resist_death",
+        kind = KIND_ACTIVE_RESOURCE,
+        slot = SLOT_OUTER,
+        detect = { "dauntless_passive_resist_death" },
+        active = { "dauntless_passive_resist_death_effect" },
+        ring_setting = "miraculous_resilience_ring"
     }
 }
 
@@ -502,8 +612,137 @@ local EXTRA_SETTINGS = {
     },
     flensing_protocols = {
         { id = "flensing_protocols_visibility", type = "dropdown", default_value = Registry.VISIBILITY_BELOW_MAX, options = VISIBILITY_OPTIONS }
+    },
+    -- The fade out and flash toggles; its mode colours are among its own colours below.
+    spell_slinger = {
+        { id = "spell_slinger_fade", type = "checkbox", default_value = true },
+        { id = "spell_slinger_flash", type = "checkbox", default_value = true }
+    },
+    miraculous_resilience = {
+        { id = "miraculous_resilience_ring", type = "dropdown", default_value = Registry.SLOT_OUTER, options = RING_OPTIONS }
     }
 }
+
+--- Colour roles: the presentation colour a ring's own colour setting replaces. `COLOR_ACTIVE` the
+-- filled part, `COLOR_EXPIRING` the expiring stacks and an effect's last moments, `COLOR_COOLDOWN`
+-- a cooldown, a countdown and stacks being restored or sweeping in, `COLOR_MODE` one mode of a mode
+-- entry, by `mode_index`.
+Registry.COLOR_ACTIVE = "active"
+Registry.COLOR_EXPIRING = "expiring"
+Registry.COLOR_COOLDOWN = "cooldown"
+Registry.COLOR_MODE = "mode"
+
+--- Suffix of the setting id of a ring's `Apply custom colors` checkbox.
+local CUSTOM_COLORS_SUFFIX = "_custom_colors"
+
+--- The general colours' defaults, which must stay equal to those in
+-- `PerfectKeystones_ring_settings.lua`: the defaults of every ring's own colours, so a ring looks the
+-- same when its own colours are first switched on. Stored as `{ a, r, g, b }`; never written.
+local DEFAULT_ACTIVE_COLOR = { 235, 170, 90, 255 }
+local DEFAULT_EXPIRING_COLOR = { 235, 255, 90, 70 }
+local DEFAULT_COOLDOWN_COLOR = { 220, 110, 175, 235 }
+
+--- The mode entry's (Sainted Reliquae's) mode colours in the order of its `modes`, which take the
+-- place of its active colour. Their defaults are also its colours while its own colours are off.
+local MODE_COLORS = {
+    { id = "spell_slinger_attack_color", default_value = { 235, 255, 150, 40 } },
+    { id = "spell_slinger_defense_color", default_value = { 235, 70, 200, 255 } },
+    { id = "spell_slinger_tranquility_color", default_value = { 235, 110, 225, 130 } }
+}
+
+--- Rings whose own colours are on by default, with their own defaults by role: Miraculous
+-- Resilience is drawn in Until Death's light blue, the default cooldown colour.
+local OWN_COLORS_ON = {
+    miraculous_resilience = {
+        [Registry.COLOR_ACTIVE] = DEFAULT_COOLDOWN_COLOR
+    }
+}
+
+--- Each renderable entry's own colours by entry id: `setting_id` and `default_value` of its
+-- `Apply custom colors` checkbox, and `colors`, its colour settings in menu order, each with
+-- `id`, `role`, `mode_index` (for `COLOR_MODE`), `default_value`, `title` and `tooltip`. A ring only
+-- gets the colours its kind can draw: an active colour unless it only counts down
+-- (`KIND_REPLENISHMENT`), a mode entry its mode colours instead; an expiring colour unless its stacks
+-- have no timer (`KIND_STACK_DISCRETE`) or it only counts down; a cooldown colour when it shows a
+-- cooldown (`KIND_PROC_COOLDOWN`), a countdown (`KIND_REPLENISHMENT`) or a stack being restored
+-- (`restore_progress`).
+local OWN_COLORS = {}
+
+for i = 1, #Registry.ENTRIES do
+    local entry = Registry.ENTRIES[i]
+
+    if entry.kind ~= KIND_NONE then
+        local id = entry.id
+        local own_defaults = OWN_COLORS_ON[id]
+        local colors = {}
+
+        if entry.kind == KIND_MODE then
+            for j = 1, #MODE_COLORS do
+                local mode_color = MODE_COLORS[j]
+
+                colors[j] = {
+                    id = mode_color.id,
+                    role = Registry.COLOR_MODE,
+                    mode_index = j,
+                    default_value = mode_color.default_value,
+                    title = mode_color.id,
+                    tooltip = mode_color.id .. "_tooltip"
+                }
+            end
+        elseif entry.kind ~= KIND_REPLENISHMENT then
+            colors[1] = {
+                id = id .. "_active_color",
+                role = Registry.COLOR_ACTIVE,
+                default_value = own_defaults and own_defaults[Registry.COLOR_ACTIVE] or DEFAULT_ACTIVE_COLOR,
+                title = "active_color",
+                tooltip = "custom_active_color_tooltip"
+            }
+        end
+
+        if entry.kind ~= KIND_STACK_DISCRETE and entry.kind ~= KIND_REPLENISHMENT then
+            colors[#colors + 1] = {
+                id = id .. "_expiring_color",
+                role = Registry.COLOR_EXPIRING,
+                default_value = DEFAULT_EXPIRING_COLOR,
+                title = "expiring_color",
+                tooltip = "custom_expiring_color_tooltip"
+            }
+        end
+
+        if entry.kind == KIND_PROC_COOLDOWN or entry.kind == KIND_REPLENISHMENT or entry.restore_progress then
+            colors[#colors + 1] = {
+                id = id .. "_cooldown_color",
+                role = Registry.COLOR_COOLDOWN,
+                default_value = DEFAULT_COOLDOWN_COLOR,
+                title = "cooldown_color",
+                tooltip = "custom_cooldown_color_tooltip"
+            }
+        end
+
+        OWN_COLORS[id] = {
+            setting_id = id .. CUSTOM_COLORS_SUFFIX,
+            default_value = own_defaults ~= nil,
+            colors = colors
+        }
+    end
+end
+
+--- Extra setting definitions, and the own colour definitions, by setting id.
+local EXTRA_BY_ID = {}
+
+for _, extras in pairs(EXTRA_SETTINGS) do
+    for i = 1, #extras do
+        EXTRA_BY_ID[extras[i].id] = extras[i]
+    end
+end
+
+for _, own in pairs(OWN_COLORS) do
+    local colors = own.colors
+
+    for i = 1, #colors do
+        EXTRA_BY_ID[colors[i].id] = colors[i]
+    end
+end
 
 -- ----------------------------------------------------------------------------
 -- Helpers
@@ -535,14 +774,15 @@ Registry.is_renderable = function (entry)
     return entry.kind ~= KIND_NONE
 end
 
---- Returns the DMF widget of an extra setting, as a new table.
+--- Returns the DMF widget of an extra setting, as a new table; a colour's default is copied too.
 -- tab: extra extra setting definition
 -- treturn: tab DMF widget definition
 local function _extra_widget(extra)
     local widget = {
         setting_id = extra.id,
         type = extra.type,
-        default_value = extra.default_value,
+        default_value = _copy(extra.default_value),
+        has_alpha = extra.has_alpha,
         tooltip = extra.id .. "_tooltip"
     }
 
@@ -553,14 +793,46 @@ local function _extra_widget(extra)
     return widget
 end
 
+--- Returns the DMF widget of an entry's `Apply custom colors` checkbox, as a new table, with its
+-- colour pickers as sub-widgets, which DMF shows only while it is on. The pickers share the general
+-- colours' titles; each default is copied.
+-- tab: own the entry's own colours, from `OWN_COLORS`
+-- treturn: tab DMF widget definition
+local function _own_colors_widget(own)
+    local colors = own.colors
+    local sub_widgets = {}
+
+    for i = 1, #colors do
+        local color = colors[i]
+
+        sub_widgets[i] = {
+            setting_id = color.id,
+            type = "color",
+            default_value = _copy(color.default_value),
+            has_alpha = true,
+            title = color.title,
+            tooltip = color.tooltip
+        }
+    end
+
+    return {
+        setting_id = own.setting_id,
+        type = "checkbox",
+        default_value = own.default_value,
+        title = "custom_colors",
+        tooltip = "custom_colors_tooltip",
+        sub_widgets = sub_widgets
+    }
+end
+
 -- ----------------------------------------------------------------------------
 -- Settings menu
 -- ----------------------------------------------------------------------------
 
 --- Appends one archetype's widgets: each renderable entry's enable checkbox, titled by its id.
--- An entry's extra settings are the checkbox's own sub-widgets, so DMF shows them indented under
--- the keystone they belong to, and hides them while that keystone is switched off. Entries without
--- a ring get no widget.
+-- An entry's extra settings, then its `Apply custom colors` checkbox, are the checkbox's own
+-- sub-widgets, so DMF shows them indented under the keystone they belong to, and hides them while
+-- that keystone is switched off. Entries without a ring get no widget.
 -- tab: sub_widgets DMF widget list to append to
 -- string: archetype archetype name
 Registry.append_widgets = function (sub_widgets, archetype)
@@ -570,23 +842,24 @@ Registry.append_widgets = function (sub_widgets, archetype)
         local entry = entries[i]
 
         if entry.archetype == archetype and Registry.is_renderable(entry) then
-            local widget = {
-                setting_id = entry.id,
-                type = "checkbox",
-                default_value = true,
-                tooltip = entry.id .. "_tooltip"
-            }
+            local entry_widgets = {}
             local extras = EXTRA_SETTINGS[entry.id]
 
             if extras then
-                widget.sub_widgets = {}
-
                 for j = 1, #extras do
-                    widget.sub_widgets[j] = _extra_widget(extras[j])
+                    entry_widgets[j] = _extra_widget(extras[j])
                 end
             end
 
-            sub_widgets[#sub_widgets + 1] = widget
+            entry_widgets[#entry_widgets + 1] = _own_colors_widget(OWN_COLORS[entry.id])
+
+            sub_widgets[#sub_widgets + 1] = {
+                setting_id = entry.id,
+                type = "checkbox",
+                default_value = true,
+                tooltip = entry.id .. "_tooltip",
+                sub_widgets = entry_widgets
+            }
         end
     end
 end
@@ -594,6 +867,23 @@ end
 -- ----------------------------------------------------------------------------
 -- Runtime
 -- ----------------------------------------------------------------------------
+
+--- Returns the default value of an extra setting or own colour. Colour tables are shared and must
+-- not be written.
+-- string: id setting id
+-- treturn: param default value
+Registry.extra_default = function (id)
+    return EXTRA_BY_ID[id].default_value
+end
+
+--- Returns a renderable entry's own colours: `setting_id` and `default_value` of its
+-- `Apply custom colors` checkbox, and `colors`, each with `id`, `role`, `mode_index` and
+-- `default_value`. Shared tables; never written.
+-- string: id entry id
+-- treturn: ?tab own colours, nil for an entry without a ring
+Registry.own_colors = function (id)
+    return OWN_COLORS[id]
+end
 
 --- Adds every entry setting to a settings cache: each default to `settings` by setting id, and each
 -- setting id to `setting_ids`, in menu order.
@@ -618,6 +908,19 @@ Registry.add_settings = function (settings, setting_ids)
                     settings[extra.id] = extra.default_value
                     setting_ids[#setting_ids + 1] = extra.id
                 end
+            end
+
+            local own = OWN_COLORS[entry.id]
+            local colors = own.colors
+
+            settings[own.setting_id] = own.default_value
+            setting_ids[#setting_ids + 1] = own.setting_id
+
+            for j = 1, #colors do
+                local color = colors[j]
+
+                settings[color.id] = color.default_value
+                setting_ids[#setting_ids + 1] = color.id
             end
         end
     end

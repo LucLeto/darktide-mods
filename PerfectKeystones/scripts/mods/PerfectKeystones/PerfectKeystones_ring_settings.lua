@@ -1,6 +1,7 @@
 --- Shared definitions of Perfect Keystones' ring settings.
--- The `Ring` group holds the geometry of both rings (the main keystone's inner ring and the thin
--- outer ring of Until Death and Lone Wolf, set as a gap and a thickness outside the inner ring),
+-- The `Ring` group holds the ring style and the geometry of both rings (the main keystone's inner ring and the thin
+-- outer ring of Until Death, Lone Wolf and Miraculous Resilience, set as a gap and a thickness
+-- outside the inner ring),
 -- crosshair following, offsets, pulses and the stack and time labels, each label with its own
 -- offsets nested under its checkbox; the `Appearance` group the colours and the near-expiry
 -- threshold. This module is the single source of their DMF widget definitions and
@@ -19,6 +20,7 @@ local RingSettings = {}
 
 --- The `Ring` group's settings, in menu order.
 local RING_IDS = {
+    "ring_style",
     "follow_crosshair",
     "ring_radius",
     "ring_thickness",
@@ -64,6 +66,15 @@ local TEXT_IDS = {
 --- DMF widget definitions of the ring settings, by setting id, without `setting_id` and `tooltip`.
 -- Colours are DMF colour pickers with alpha, stored as `{ a, r, g, b }`.
 local DEFINITIONS = {
+    -- Both rings: square segments, or continuous smooth bands.
+    ring_style = {
+        type = "dropdown",
+        default_value = "segmented",
+        options = {
+            { text = "ring_style_segmented", value = "segmented" },
+            { text = "ring_style_smooth", value = "smooth" }
+        }
+    },
     follow_crosshair = {
         type = "checkbox",
         default_value = true

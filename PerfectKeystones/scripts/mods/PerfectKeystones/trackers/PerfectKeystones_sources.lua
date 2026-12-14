@@ -7,8 +7,12 @@
 --   without the baseline child), the Zealot passive's derived stacks, stepped buffs with a
 --   `stack_offset` and custom visual counts such as Empowered Psionics' stored charges.
 -- * Timers come from `buff:start_time()` and `buff:duration()`, which includes any extra duration
---   a talent added to the instance, measured against the fixed-step time the buffs use.
+--   a talent added to the instance, measured against the fixed-step time the buffs use. A buff
+--   that the game times without a duration of its own is timed from its start time and the
+--   game's setting for it.
 -- * Proc timing comes from the proc buff's active start time and its active and cooldown durations.
+-- * The combat ability resource (the Sister Novitiate's Faith) comes from the ability extension,
+--   as the game's own resource bar reads it.
 --
 -- Values that are missing, not numbers, infinite, NaN or out of range are reported as missing, so
 -- the kinds never divide by an unvalidated value and hide instead of inventing state. Nothing here
@@ -27,12 +31,17 @@ local type = type
 --- Ability type of the Blitz in the ability extension.
 local GRENADE_ABILITY_TYPE = "grenade_ability"
 
+--- Ability type of the combat ability in the ability extension, whose resource pool all of the
+-- Sister Novitiate's abilities spend (Faith).
+local COMBAT_ABILITY_TYPE = "combat_ability"
+
 --- Cap source ids, as in `PerfectKeystones_registry.lua`.
 local CAP_MAX_STACKS = "max_stacks"
 local CAP_MAX_STACKS_CAP = "max_stacks_cap"
 local CAP_TEMPLATE_DATA = "template_data"
 local CAP_CHILD_TEMPLATE = "child_template"
 local CAP_TALENT_RESOURCE = "talent_resource"
+local CAP_TEMPLATE_FIELD = "template_field"
 
 --- The sources module table.
 local Sources = {}
@@ -89,6 +98,33 @@ Sources.timer = function (buff, t)
     return remaining, duration
 end
 
+--- Returns the remaining time of a buff that the game times without a duration of its own, such as
+-- the Spell Slinger's lingering mode markers, which the server removes a fixed time after adding
+-- them.
+-- The remaining time is `start_time + duration - t`, clamped to the duration; at zero it stays
+-- until the server removes the buff.
+-- tab: buff buff instance
+-- number: duration the game's fixed duration in seconds, positive
+-- number: t latest fixed-step time
+-- treturn: ?number remaining seconds from 0 to the duration
+Sources.fixed_timer = function (buff, duration, t)
+    local start_time = buff.start_time and buff:start_time()
+
+    if not _is_finite(start_time) then
+        return nil
+    end
+
+    local remaining = start_time + duration - t
+
+    if remaining > duration then
+        remaining = duration
+    elseif remaining < 0 then
+        remaining = 0
+    end
+
+    return remaining
+end
+
 --- Returns a buff's displayed stack count.
 -- A negative count, such as a parent buff whose baseline child has not reached the client yet, is
 -- reported as missing rather than as zero.
@@ -108,8 +144,9 @@ end
 -- tab: buff buff instance
 -- string: source one of the registry's `CAP_*` values
 -- ?tab: talent_resource_component the local player's `talent_resource` component
+-- ?string: cap_field with `CAP_TEMPLATE_FIELD`: the template field that holds the maximum
 -- treturn: ?int maximum from 1
-Sources.cap = function (buff, source, talent_resource_component)
+Sources.cap = function (buff, source, talent_resource_component, cap_field)
     local cap
 
     if source == CAP_MAX_STACKS then
@@ -128,6 +165,10 @@ Sources.cap = function (buff, source, talent_resource_component)
         cap = child_template and child_template.max_stacks
     elseif source == CAP_TALENT_RESOURCE then
         cap = talent_resource_component and talent_resource_component.max_resource
+    elseif source == CAP_TEMPLATE_FIELD then
+        local template = cap_field and buff.template and buff:template()
+
+        cap = template and template[cap_field]
     end
 
     if not _is_positive(cap) then
@@ -224,6 +265,27 @@ Sources.missing_blitz_charges = function (ability_extension)
     end
 
     return missing
+end
+
+--- Returns the remaining share of the combat ability's resource pool, the Sister Novitiate's
+-- Faith, through the ability extension's read-only accessor, as the game's resource bar reads it.
+-- Clamped to 0-1, as a raised maximum is applied to the pool one fixed step later.
+-- ?tab: ability_extension the local player's ability extension
+-- treturn: ?number remaining share from 0 to 1
+Sources.ability_resource_fraction = function (ability_extension)
+    local fraction = ability_extension and ability_extension.remaining_ability_resource_percentage and ability_extension:remaining_ability_resource_percentage(COMBAT_ABILITY_TYPE)
+
+    if not _is_finite(fraction) then
+        return nil
+    end
+
+    if fraction < 0 then
+        return 0
+    elseif fraction > 1 then
+        return 1
+    end
+
+    return fraction
 end
 
 return Sources

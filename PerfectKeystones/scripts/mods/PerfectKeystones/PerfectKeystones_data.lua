@@ -1,13 +1,15 @@
 --- Perfect Keystones' DMF mod data; the mod description and the settings menu.
--- The returned table names the mod, makes it togglable and declares ten groups. `Ring`: crosshair
--- following, the inner ring's size and thickness, the outer ring's gap and thickness, horizontal
--- and vertical offset, pulses and the stack and time labels. `Appearance`: the active, unfilled,
--- expiring and cooldown colours and the near-expiry threshold. One group per archetype (Veteran,
--- Zealot, Ogryn, Psyker, Arbitrator, Hive Scum, Skitarius) with an enable checkbox for each of its
--- keystones that draws a ring, 23 in all. Until Death's cooldown display, Feel No Pain's and
--- Flensing Protocols' visibility and Empowered Psionics' Blitz-only visibility are nested under
--- their keystone's checkbox, so DMF indents them there and hides them while it is off.
--- `Miscellaneous`: debug output. Go Get 'Em! and Unleashed Brutality draw no ring and have no
+-- The returned table names the mod, makes it togglable and declares eleven groups. `Ring`:
+-- crosshair following, the inner ring's size and thickness, the outer ring's gap and thickness,
+-- horizontal and vertical offset, pulses and the stack and time labels. `Appearance`: the active,
+-- unfilled, expiring and cooldown colours and the near-expiry threshold. One group per archetype
+-- (Veteran, Zealot, Ogryn, Psyker, Arbitrator, Hive Scum, Skitarius, Sister Novitiate) with an
+-- enable checkbox for each of its keystones that draws a ring, 27 in all, Miraculous Resilience
+-- included. A keystone's extra settings, such as Until Death's cooldown display, the visibility
+-- settings, Empowered Psionics' Blitz-only visibility and the ring positions, and last its
+-- `Apply custom colors` checkbox with the ring's own colours (Spell Slinger's mode colours among
+-- them), are nested under its checkbox, so DMF indents them there and hides them while it is
+-- off. `Miscellaneous`: debug output. Go Get 'Em! and Unleashed Brutality draw no ring and have no
 -- checkbox. Every option has a tooltip. Colours are DMF colour pickers with alpha, stored as
 -- `{ a, r, g, b }`.
 --
