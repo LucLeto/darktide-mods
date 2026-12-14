@@ -1,8 +1,9 @@
 --- Shared definitions of Perfect Thrust's ring settings; one set for each ring.
--- The melee charge ring and the aiming ring each have their own display mode, crosshair following,
--- size, thickness, offsets, READY pulse and colours. The melee ring's settings use the plain setting ids, the
--- aiming ring's the same ids with `ADS_PREFIX`; the aiming ring has no heavy attack available
--- colour and no auto-release marker colour or size, as it never shows either. This module is the single source of their DMF widget
+-- The melee charge ring and the aiming ring each have their own display mode, ring style (segmented
+-- or smooth), crosshair following, size, thickness, offsets, READY pulse and colours. The melee
+-- ring's settings use the plain setting ids, the aiming ring's the same ids with `ADS_PREFIX`; the
+-- aiming ring has no heavy attack available colour and no auto-release marker colour or size, as
+-- it never shows either. This module is the single source of their DMF widget
 -- definitions and defaults: `PerfectThrust_data.lua` builds both settings groups from it,
 -- `PerfectThrust.lua` the settings cache, and the HUD element looks up the setting ids of the ring
 -- it shows. The aiming ring reuses the melee ring's titles and tooltips, except for the few texts
@@ -25,6 +26,7 @@ RingSettings.ADS_PREFIX = ADS_PREFIX
 
 --- The ring settings after the display mode, in menu order.
 local APPEARANCE_IDS = {
+    "ring_style",
     "follow_crosshair",
     "ring_radius",
     "ring_thickness",
@@ -75,6 +77,14 @@ local DEFINITIONS = {
         options = {
             { text = "display_mode_progress", value = "progress" },
             { text = "display_mode_ready_only", value = "ready_only" }
+        }
+    },
+    ring_style = {
+        type = "dropdown",
+        default_value = "segmented",
+        options = {
+            { text = "ring_style_segmented", value = "segmented" },
+            { text = "ring_style_smooth", value = "smooth" }
         }
     },
     follow_crosshair = {

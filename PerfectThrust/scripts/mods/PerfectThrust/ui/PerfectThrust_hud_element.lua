@@ -22,6 +22,13 @@
 -- ring moves with the game's crosshair as camera sway, weapon sway and recoil move it, on top of
 -- its offset settings.
 --
+-- With a ring's `ring_style` setting on smooth, and once `PerfectThrust.lua` has loaded the
+-- material, that ring is drawn smooth instead, with the same states, colours, sizes and pulses: the
+-- filled arc, exactly as far as the fill reaches, is an anti-aliased band drawn through the GUI
+-- mask in the fill colour, and the rest of the circle a band of triangles in the unfilled colour.
+-- At READY the whole band is the READY colour, and the auto-release marker is a tick across it,
+-- moving clockwise from the top at its exact progress. Only the shown ring's style is drawn.
+--
 -- Loaded by DMF from the `register_hud_element` call in `PerfectThrust.lua` and returned as the
 -- `HudElementPerfectThrust` class, with the crosshair's visibility groups and without the HUD
 -- scale. Reads its settings from `mod._settings`, the setting ids of each ring from
@@ -36,6 +43,10 @@ local Tracker = mod._tracker
 local AimTracker = mod._aim_tracker
 local RingSettings = mod._ring_settings
 
+local Color = Color
+local Gui_triangle = Gui.triangle
+local Vector3 = Vector3
+local math_ceil = math.ceil
 local math_clamp = math.clamp
 local math_cos = math.cos
 local math_floor = math.floor
@@ -66,8 +77,9 @@ local SEGMENT_COUNT = 48
 local RING_START_DEG = -90
 local DEG_TO_RAD = math_pi / 180
 
---- READY pulse length in seconds, and the extra segment size at its peak.
--- The segment size follows a half sine from 1 to `1 + PULSE_EXTRA_SCALE` and back.
+--- READY pulse length in seconds, and the extra segment size or smooth band thickness at its peak.
+-- Both follow a half sine from 1 to `1 + PULSE_EXTRA_SCALE` and back; the smooth ring's mask quad
+-- and fill glyph are sized for the peak.
 local PULSE_DURATION = 0.25
 local PULSE_EXTRA_SCALE = 0.6
 
@@ -102,6 +114,49 @@ for i = 1, SEGMENT_COUNT do
     SEGMENT_COS[i] = math_cos(angle_rad)
     SEGMENT_SIN[i] = math_sin(angle_rad)
 end
+
+--- `ring_style` setting value of the smooth ring.
+local RING_STYLE_SMOOTH = "smooth"
+
+--- One full turn in radians; smooth ring angles run clockwise from the top.
+local TAU = math_pi * 2
+
+--- The smooth ring's filled arc is drawn through the GUI mask, in exact colours: the game's radial
+-- bar material writes an anti-aliased arc into the mask, and one large square glyph of a masked
+-- font in the fill colour shows only inside it. The material ties its own alpha to its red
+-- channel, so it is drawn white and never shown directly. The UVs mirror it so that, with the arc
+-- `{ 1, -1 }`, it fills clockwise from the top: the arc runs from 6 o'clock over [-1, 1] with its
+-- seam at the top. Its band is centred on radius `R * size / 2` and `T * size` wide, for
+-- `SizeThicknessOutline` `{ R, T, 0 }`, and its circle sits `SMOOTH_MASK_SHIFT * size` to the right
+-- of the quad's centre with these UVs, measured in game; the quad is moved left to make up for it.
+local SMOOTH_MASK_MATERIAL = "content/ui/materials/effects/forcesword_bar"
+local SMOOTH_MASK_FILL_TEXTURE = "content/ui/textures/masks/square"
+local SMOOTH_MASK_SHIFT = 0.0255
+
+--- The fill glyph, U+25A0, and its masked font. Its ink is a square `SMOOTH_FILL_GLYPH_SIZE` font
+-- sizes wide, centred horizontally and `SMOOTH_FILL_GLYPH_DROP` font sizes below the centre of its
+-- text box, measured in game; the font's first glyph source in every language is the same.
+local SMOOTH_FILL_GLYPH = "\226\150\160"
+local SMOOTH_FILL_FONT = "proxima_nova_bold_masked"
+local SMOOTH_FILL_GLYPH_SIZE = 0.571
+local SMOOTH_FILL_GLYPH_DROP = 0.048
+
+--- Margin in pixels at 1080p between the widest smooth band, at the READY pulse peak, and the
+-- edges of the mask quad and the fill glyph.
+local SMOOTH_EDGE_MARGIN = 2
+
+--- The unfilled arc and the auto-release marker of the smooth ring are triangles in exact colours.
+-- The unfilled arc's circle is split into one segment per `SMOOTH_SEGMENT_LENGTH` pixels of
+-- circumference at 1080p, between the minimum and maximum segment count.
+local SMOOTH_SEGMENT_LENGTH = 5
+local SMOOTH_MIN_SEGMENTS = 16
+local SMOOTH_MAX_SEGMENTS = 96
+
+--- Layers of the smooth ring's parts above the ring node: the unfilled arc, the fill glyph and
+-- the auto-release marker.
+local SMOOTH_UNFILLED_LAYER = 1
+local SMOOTH_FILL_LAYER = 2
+local SMOOTH_MARKER_LAYER = 3
 
 -- ----------------------------------------------------------------------------
 -- Helpers and definitions
@@ -209,10 +264,12 @@ local function _copy_setting_color(color, argb, fallback)
 end
 
 --- Builds the scenegraph and widget definitions.
--- One 0x0 node centred on the screen, like the crosshair's pivot, and one widget with a `rect`
--- pass per segment. Segment offsets are relative to the node, so the ring centre is the node
--- position and the offset settings move it. A second 0x0 centred node is never moved: the pivot
--- the crosshair position is measured from, so it leaves out the offset settings.
+-- One 0x0 node centred on the screen, like the crosshair's pivot, and three widgets on it: the
+-- segmented ring, with a `rect` pass per segment, and the smooth ring's mask, which writes its
+-- material into the GUI mask, and fill, one masked glyph. Pass offsets are relative to the node,
+-- so the ring centre is the node position and the offset settings move it; the smooth passes are
+-- sized and placed by `_apply_smooth_settings`. A second 0x0 centred node is never moved: the
+-- pivot the crosshair position is measured from, so it leaves out the offset settings.
 -- treturn: tab definitions for `HudElementBase.init`
 local function _build_definitions()
     local passes = {}
@@ -248,7 +305,48 @@ local function _build_definitions()
             }
         },
         widget_definitions = {
-            ring = UIWidget.create_definition(passes, "perfect_thrust_ring")
+            ring = UIWidget.create_definition(passes, "perfect_thrust_ring"),
+            smooth_mask = UIWidget.create_definition({
+                {
+                    pass_type = "texture_uv",
+                    value = SMOOTH_MASK_MATERIAL,
+                    style_id = "mask",
+                    style = {
+                        offset = { 0, 0, 0 },
+                        size = { 0, 0 },
+                        uvs = { { 1, 0 }, { 0, 1 } },
+                        color = { 255, 255, 255, 255 },
+                        material_values = {
+                            amount = 0,
+                            arc_top_bottom = { 1, -1 },
+                            SizeThicknessOutline = { 0, 0, 0 },
+                            fillcolor = { 1, 1, 1, 1 },
+                            fill_outline_opacity = { 1, 0 },
+                            arcOutline = 0,
+                            glow_on_off = 0,
+                            lightning_opacity = 0,
+                            fillTex = SMOOTH_MASK_FILL_TEXTURE
+                        }
+                    }
+                }
+            }, "perfect_thrust_ring", { mask = true }),
+            smooth_fill = UIWidget.create_definition({
+                {
+                    pass_type = "text",
+                    value = SMOOTH_FILL_GLYPH,
+                    style_id = "fill",
+                    style = {
+                        font_type = SMOOTH_FILL_FONT,
+                        font_size = 0,
+                        text_horizontal_alignment = "center",
+                        text_vertical_alignment = "center",
+                        drop_shadow = false,
+                        offset = { 0, 0, SMOOTH_FILL_LAYER },
+                        size = { 0, 0 },
+                        text_color = { 0, 0, 0, 0 }
+                    }
+                }
+            }, "perfect_thrust_ring")
         }
     }
 end
@@ -309,6 +407,28 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self._crosshair_y = 0
     self._crosshair_pivot = { 0, 0 }
 
+    -- The smooth ring's widgets share the segmented ring's offset table, so following the
+    -- crosshair moves whichever style is shown.
+    local widgets_by_name = self._widgets_by_name
+    local ring_offset = widgets_by_name.ring.offset
+
+    widgets_by_name.smooth_mask.offset = ring_offset
+    widgets_by_name.smooth_fill.offset = ring_offset
+
+    self._smooth = false
+    self._smooth_mask_style = widgets_by_name.smooth_mask.style.mask
+    self._smooth_fill_style = widgets_by_name.smooth_fill.style.fill
+    self._smooth_fill = 0
+    self._smooth_marker = -1
+    self._smooth_segments = SMOOTH_MIN_SEGMENTS
+    self._smooth_cos = Script.new_array(SMOOTH_MAX_SEGMENTS)
+    self._smooth_sin = Script.new_array(SMOOTH_MAX_SEGMENTS)
+    self._smooth_mask_size = 1
+    self._smooth_inner_radius = 0
+    self._smooth_outer_radius = 0
+    self._smooth_marker_half_length = 0
+    self._smooth_marker_half_width = 0
+
     self:_clear_render_cache()
 
     self._widgets_by_name.ring.content.visible = false
@@ -316,10 +436,11 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self:_apply_display_settings(mod._settings, RING_KEYS[SOURCE_WINDUP])
 end
 
---- Forgets the last drawn lit count, READY and heavy attack state, pulse colour phase and marker
--- segment, so the next refresh rewrites every segment colour.
+--- Forgets the last drawn lit count or smooth fill, READY and heavy attack state, pulse colour
+-- phase and marker segment, so the next refresh rewrites every segment colour or the smooth fill.
 HudElementPerfectThrust._clear_render_cache = function (self)
     self._last_lit = nil
+    self._last_fill = nil
     self._last_ready = nil
     self._last_heavy = nil
     self._last_pulse = nil
@@ -440,14 +561,14 @@ HudElementPerfectThrust.update = function (self, dt, t, ui_renderer, render_sett
     end
 end
 
---- Moves the shown ring with the crosshair, then draws the ring.
--- While a ring is shown and its `follow_crosshair` setting is on, the ring widget's offset is the
--- game's crosshair position, from `Crosshair.position` as the crosshair element uses it, on top of
--- the scenegraph position the offset settings set. On the first such frame it starts at the
+--- Moves the shown ring with the crosshair, then draws the ring in its style.
+-- While a ring is shown and its `follow_crosshair` setting is on, the ring widgets' shared offset
+-- is the game's crosshair position, from `Crosshair.position` as the crosshair element uses it, on
+-- top of the scenegraph position the offset settings set. On the first such frame it starts at the
 -- crosshair's aim point; a switch to the other ring that follows too carries on smoothly, as both
 -- follow the same crosshair. Otherwise the offset is back at zero, so a ring that does not follow
 -- never inherits it. Done here rather than in `update`, like the crosshair, so both read the same
--- frame's camera.
+-- frame's camera. Only the shown ring's style is drawn, and nothing while no ring is shown.
 -- number: dt frame delta time
 -- number: t time
 -- param: input_service input service
@@ -485,7 +606,15 @@ HudElementPerfectThrust._draw_widgets = function (self, dt, t, input_service, ui
         widget.dirty = true
     end
 
-    HudElementPerfectThrust.super._draw_widgets(self, dt, t, input_service, ui_renderer, render_settings)
+    if not self._shown then
+        return
+    end
+
+    if self._smooth then
+        return self:_draw_smooth_ring(ui_renderer, render_settings)
+    end
+
+    return UIWidget.draw(widget, ui_renderer)
 end
 
 --- Colours the segments for a fill, READY and heavy attack state, pulse colour phase and marker
@@ -495,12 +624,17 @@ end
 -- through `_resize_marker`, the marker size. Before READY the lit segments use the heavy attack
 -- available colour once the heavy attack is available, and the charging colour before that. When
 -- only the marker moved, the segment it left gets its colour back and the one it reached the
--- marker colour; anything else rewrites every segment's colour.
+-- marker colour; anything else rewrites every segment's colour. A smooth ring is refreshed by
+-- `_refresh_smooth_ring` instead.
 -- number: fill fill fraction from 0 to 1
 -- bool: ready whether every tracked effect is at its maximum
 -- ?bool: heavy_available whether the heavy attack is available while the effects still build
 -- ?number: marker_progress auto-release marker progress from 0 to 1, or nil without a marker
 HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_available, marker_progress)
+    if self._smooth then
+        return self:_refresh_smooth_ring(fill, ready, heavy_available, marker_progress)
+    end
+
     local lit = ready and SEGMENT_COUNT or _lit_count(fill)
     local pulse = ready and self._pulse_remaining > 0
     local heavy = not ready and heavy_available or false
@@ -563,8 +697,13 @@ end
 --- Positions and sizes every segment on the ring.
 -- Each segment is a square of the thickness setting, centred on the ring's radius; the
 -- auto-release marker's segment is `auto_release_marker_size` times as large, on its own layer.
+-- A smooth ring is sized by `_apply_smooth_geometry` instead.
 -- number: thickness_scale multiplier of the segment size, above 1 during the READY pulse
 HudElementPerfectThrust._apply_geometry = function (self, thickness_scale)
+    if self._smooth then
+        return self:_apply_smooth_geometry(thickness_scale)
+    end
+
     local radius = self._radius
     local segment_size = self._thickness * thickness_scale
     local half_size = segment_size * 0.5
@@ -595,7 +734,8 @@ end
 
 --- Moves the auto-release marker's size to another segment.
 -- The segment the marker left gets the normal size and layer back, and the new one the marker's
--- size and layer, at the current pulse scale. The caller marks the widget dirty.
+-- size and layer, at the current pulse scale. The caller marks the widget dirty. Only the
+-- segmented ring has a sized marker segment: `_sized_marker` is above 0 only while it is shown.
 -- int: marker marker segment from 1 to `SEGMENT_COUNT`, or 0 without a marker
 HudElementPerfectThrust._resize_marker = function (self, marker)
     local previous = self._sized_marker
@@ -614,12 +754,277 @@ HudElementPerfectThrust._resize_marker = function (self, marker)
     end
 end
 
+-- ----------------------------------------------------------------------------
+-- Smooth ring
+-- ----------------------------------------------------------------------------
+
+--- Sizes the smooth ring for the ring size and thickness settings.
+-- The unfilled arc's circle gets one segment per `SMOOTH_SEGMENT_LENGTH` pixels of circumference,
+-- with the unit circle position of each segment's end precomputed clockwise from the top. The
+-- mask quad and the fill glyph are sized for the widest band, at the READY pulse peak, so a pulse
+-- only changes the band's thickness. Called by `_apply_display_settings` before the geometry.
+HudElementPerfectThrust._apply_smooth_settings = function (self)
+    local radius = self._radius
+    local segments = math_ceil(TAU * radius / SMOOTH_SEGMENT_LENGTH)
+
+    if segments < SMOOTH_MIN_SEGMENTS then
+        segments = SMOOTH_MIN_SEGMENTS
+    elseif segments > SMOOTH_MAX_SEGMENTS then
+        segments = SMOOTH_MAX_SEGMENTS
+    end
+
+    local cos_table = self._smooth_cos
+    local sin_table = self._smooth_sin
+
+    for i = 1, segments - 1 do
+        local angle = TAU * i / segments
+
+        cos_table[i] = math_cos(angle)
+        sin_table[i] = math_sin(angle)
+    end
+
+    -- The last segment ends exactly at the top, where the arc starts.
+    cos_table[segments] = 1
+    sin_table[segments] = 0
+    self._smooth_segments = segments
+
+    local reach = radius + self._thickness * (1 + PULSE_EXTRA_SCALE) * 0.5 + SMOOTH_EDGE_MARGIN
+    local mask_size = reach / (0.5 - SMOOTH_MASK_SHIFT)
+    local mask_style = self._smooth_mask_style
+    local mask_offset = mask_style.offset
+    local mask_quad = mask_style.size
+
+    self._smooth_mask_size = mask_size
+    mask_quad[1] = mask_size
+    mask_quad[2] = mask_size
+    mask_offset[1] = -mask_size * (0.5 + SMOOTH_MASK_SHIFT)
+    mask_offset[2] = -mask_size * 0.5
+    mask_style.material_values.SizeThicknessOutline[1] = 2 * radius / mask_size
+
+    -- The glyph's ink square reaches `reach` from the ring centre on every side.
+    local font_size = reach / (SMOOTH_FILL_GLYPH_SIZE * 0.5)
+    local box_size = font_size * 1.5
+    local fill_style = self._smooth_fill_style
+    local fill_offset = fill_style.offset
+    local fill_box = fill_style.size
+
+    fill_style.font_size = font_size
+    fill_box[1] = box_size
+    fill_box[2] = box_size
+    fill_offset[1] = -box_size * 0.5
+    fill_offset[2] = -box_size * 0.5 - font_size * SMOOTH_FILL_GLYPH_DROP
+end
+
+--- Sizes the smooth ring's band and auto-release marker for a pulse scale.
+-- The band is the thickness setting wide, centred on the ring's radius, in the mask and in the
+-- unfilled arc alike. The marker is a tick across the ring, as wide as the band and
+-- `auto_release_marker_size` times as long.
+-- number: thickness_scale multiplier of the band thickness, above 1 during the READY pulse
+HudElementPerfectThrust._apply_smooth_geometry = function (self, thickness_scale)
+    local radius = self._radius
+    local band = self._thickness * thickness_scale
+    local half_band = band * 0.5
+
+    self._thickness_scale = thickness_scale
+    self._smooth_inner_radius = radius - half_band
+    self._smooth_outer_radius = radius + half_band
+    self._smooth_marker_half_length = half_band * self._marker_size_scale
+    self._smooth_marker_half_width = half_band
+    self._smooth_mask_style.material_values.SizeThicknessOutline[2] = band / self._smooth_mask_size
+end
+
+--- Updates the smooth ring for a fill, READY and heavy attack state, pulse colour phase and
+-- auto-release marker progress.
+-- The fill is drawn at its exact fraction, all of it at READY; the fill glyph gets the READY
+-- colour, the READY pulse colour while the READY pulse runs, the heavy attack available colour
+-- once the heavy attack is available and the charging colour before that. The marker is stored at
+-- its exact progress for `_draw_smooth_ring`, only at READY. The mask's arc only changes with the
+-- fill and the glyph's colour only with the state.
+-- number: fill fill fraction from 0 to 1
+-- bool: ready whether every tracked effect is at its maximum
+-- ?bool: heavy_available whether the heavy attack is available while the effects still build
+-- ?number: marker_progress auto-release marker progress from 0 to 1, or nil without a marker
+HudElementPerfectThrust._refresh_smooth_ring = function (self, fill, ready, heavy_available, marker_progress)
+    if ready then
+        fill = 1
+
+        if not marker_progress then
+            self._smooth_marker = -1
+        elseif marker_progress > 1 then
+            self._smooth_marker = 1
+        elseif marker_progress < 0 then
+            self._smooth_marker = 0
+        else
+            self._smooth_marker = marker_progress
+        end
+    else
+        self._smooth_marker = -1
+
+        if fill < 0 then
+            fill = 0
+        elseif fill > 1 then
+            fill = 1
+        end
+    end
+
+    local pulse = ready and self._pulse_remaining > 0
+    local heavy = not ready and heavy_available or false
+    local state_unchanged = ready == self._last_ready and heavy == self._last_heavy and pulse == self._last_pulse
+
+    if state_unchanged and fill == self._last_fill then
+        return
+    end
+
+    self._last_fill = fill
+    self._smooth_fill = fill
+    self._smooth_mask_style.material_values.amount = fill
+
+    if state_unchanged then
+        return
+    end
+
+    self._last_ready = ready
+    self._last_heavy = heavy
+    self._last_pulse = pulse
+
+    local source
+
+    if ready then
+        source = pulse and self._pulse_color or self._ready_color
+    elseif heavy then
+        source = self._heavy_color
+    else
+        source = self._lit_color
+    end
+
+    local text_color = self._smooth_fill_style.text_color
+
+    text_color[1] = source[1]
+    text_color[2] = source[2]
+    text_color[3] = source[3]
+    text_color[4] = source[4]
+end
+
+--- Draws the smooth ring at the ring node and the crosshair offset.
+-- Above an empty fill, the mask widget writes the filled arc into the GUI mask and the fill glyph
+-- shows through it in the fill colour. Below a full fill, the rest of the circle is drawn as
+-- triangles in the unfilled colour; at READY with a marker, the marker tick on top. A marker only
+-- exists at a full fill, so at most one of the two is drawn, and neither in a fully transparent
+-- colour. The triangles are faded with the HUD like the widgets' passes.
+-- tab: ui_renderer active UI renderer
+-- tab: render_settings render settings
+HudElementPerfectThrust._draw_smooth_ring = function (self, ui_renderer, render_settings)
+    local widgets_by_name = self._widgets_by_name
+    local fill = self._smooth_fill
+
+    if fill > 0 then
+        UIWidget.draw(widgets_by_name.smooth_mask, ui_renderer)
+        UIWidget.draw(widgets_by_name.smooth_fill, ui_renderer)
+    end
+
+    local unfilled = fill < 1
+
+    if not unfilled and self._smooth_marker < 0 then
+        return
+    end
+
+    local color = unfilled and self._dim_color or self._marker_color
+    local alpha = color[1] * (render_settings.alpha_multiplier or 1) * (ui_renderer.alpha_multiplier or 1)
+
+    if alpha <= 0 then
+        return
+    end
+
+    local scale = ui_renderer.scale
+    local position = self:scenegraph_world_position("perfect_thrust_ring")
+    local offset = widgets_by_name.ring.offset
+    local x = (position[1] + offset[1]) * scale
+    local y = (position[2] + offset[2]) * scale
+    local layer = (render_settings.start_layer or 0) + position[3]
+    local intensity = (render_settings.color_intensity_multiplier or 1) * (ui_renderer.color_intensity_multiplier or 1)
+
+    if unfilled then
+        return self:_draw_smooth_unfilled(ui_renderer.gui, scale, x, y, fill, layer + SMOOTH_UNFILLED_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+    end
+
+    return self:_draw_smooth_marker(ui_renderer.gui, scale, x, y, self._smooth_marker, layer + SMOOTH_MARKER_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+end
+
+--- Draws the smooth ring's unfilled arc as triangles, from a fill fraction clockwise to the top.
+-- The first segment starts exactly at the fill's angle; the others end at the precomputed segment
+-- ends, the last one exactly at the top.
+-- userdata: gui gui to draw in
+-- number: scale UI scale
+-- number: x ring centre x in pixels
+-- number: y ring centre y in pixels
+-- number: from fill fraction from 0, below 1
+-- int: layer draw layer
+-- userdata: color unfilled colour
+HudElementPerfectThrust._draw_smooth_unfilled = function (self, gui, scale, x, y, from, layer, color)
+    local inner_radius = self._smooth_inner_radius * scale
+    local outer_radius = self._smooth_outer_radius * scale
+    local segments = self._smooth_segments
+    local cos_table = self._smooth_cos
+    local sin_table = self._smooth_sin
+    local angle = from * TAU
+    local s = math_sin(angle)
+    local c = math_cos(angle)
+    local inner = Vector3(x + inner_radius * s, 0, y - inner_radius * c)
+    local outer = Vector3(x + outer_radius * s, 0, y - outer_radius * c)
+
+    for i = math_floor(from * segments) + 1, segments do
+        s = sin_table[i]
+        c = cos_table[i]
+
+        local next_inner = Vector3(x + inner_radius * s, 0, y - inner_radius * c)
+        local next_outer = Vector3(x + outer_radius * s, 0, y - outer_radius * c)
+
+        Gui_triangle(gui, inner, outer, next_outer, layer, color)
+        Gui_triangle(gui, inner, next_outer, next_inner, layer, color)
+
+        inner = next_inner
+        outer = next_outer
+    end
+end
+
+--- Draws the smooth ring's auto-release marker: a tick across the ring at its progress, clockwise
+-- from the top, as two triangles.
+-- userdata: gui gui to draw in
+-- number: scale UI scale
+-- number: x ring centre x in pixels
+-- number: y ring centre y in pixels
+-- number: progress marker progress from 0 to 1
+-- int: layer draw layer
+-- userdata: color marker colour
+HudElementPerfectThrust._draw_smooth_marker = function (self, gui, scale, x, y, progress, layer, color)
+    local angle = progress * TAU
+    local s = math_sin(angle)
+    local c = math_cos(angle)
+    local radius = self._radius * scale
+    local half_length = self._smooth_marker_half_length * scale
+    local half_width = self._smooth_marker_half_width * scale
+    local center_x = x + radius * s
+    local center_y = y - radius * c
+    -- Half the tick along the radius, and half its width along the ring.
+    local radial_x = s * half_length
+    local radial_y = -c * half_length
+    local along_x = c * half_width
+    local along_y = s * half_width
+    local inner_start = Vector3(center_x - radial_x - along_x, 0, center_y - radial_y - along_y)
+    local outer_end = Vector3(center_x + radial_x + along_x, 0, center_y + radial_y + along_y)
+
+    Gui_triangle(gui, inner_start, Vector3(center_x + radial_x - along_x, 0, center_y + radial_y - along_y), outer_end, layer, color)
+    Gui_triangle(gui, inner_start, outer_end, Vector3(center_x - radial_x + along_x, 0, center_y - radial_y + along_y), layer, color)
+end
+
 --- Hides the ring, ends a running pulse and resets the per-windup or per-aim display state.
 HudElementPerfectThrust._hide = function (self)
     self._shown = false
     self._source = nil
     self._ready_seen = false
     self._heavy_seen = false
+    self._smooth_fill = 0
+    self._smooth_marker = -1
 
     if self._sized_marker > 0 then
         self:_resize_marker(0)
@@ -639,14 +1044,28 @@ HudElementPerfectThrust._hide = function (self)
     widget.dirty = true
 end
 
---- Applies one ring's position, radius, thickness, auto-release marker size and colour settings.
+--- Applies one ring's style, position, radius, thickness, auto-release marker size and colour
+-- settings.
 -- Records the settings version and the ring it applied, so `update` only calls it again after a
--- change or when the other ring is shown.
+-- change or when the other ring is shown. A ring set to the smooth style is drawn segmented until
+-- `PerfectThrust.lua` reports the smooth ring's material loaded, which bumps the settings version.
+-- Leaving the segmented style first gives the auto-release marker's segment its normal size back;
+-- the widgets of the style left are no longer drawn, and the style entered is fully redrawn.
 -- tab: settings `mod._settings`
 -- tab: keys setting ids of the ring's settings, an entry of `RING_KEYS`
 HudElementPerfectThrust._apply_display_settings = function (self, settings, keys)
     self._applied_settings_version = mod._settings_version
     self._applied_keys = keys
+
+    local smooth = settings[keys.ring_style] == RING_STYLE_SMOOTH and mod._smooth_ring_ready == true
+
+    if smooth ~= self._smooth then
+        if self._sized_marker > 0 then
+            self:_resize_marker(0)
+        end
+
+        self._smooth = smooth
+    end
 
     self:set_scenegraph_position("perfect_thrust_ring", settings[keys.offset_x] or 0, settings[keys.offset_y] or 0)
 
@@ -661,6 +1080,10 @@ HudElementPerfectThrust._apply_display_settings = function (self, settings, keys
     _copy_setting_color(self._ready_color, settings[keys.ready_color], SEG_READY_COLOR)
     _copy_setting_color(self._pulse_color, settings[keys.ready_pulse_color], SEG_READY_COLOR)
     _copy_setting_color(self._marker_color, settings[keys.auto_release_marker_color], SEG_MARKER_COLOR)
+
+    if smooth then
+        self:_apply_smooth_settings()
+    end
 
     self:_apply_geometry(1)
     self:_clear_render_cache()

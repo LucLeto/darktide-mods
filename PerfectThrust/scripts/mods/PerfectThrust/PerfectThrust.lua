@@ -6,7 +6,9 @@
 -- the HUD element re-applies them only when needed; the ring settings of the melee and the aiming
 -- ring come from `PerfectThrust_ring_settings.lua`, stored as `mod._ring_settings`. On load it
 -- first folds the removed opacity setting of earlier versions into the melee ring's colour
--- settings' alpha, once. Loads the tracker
+-- settings' alpha, once. Once either ring uses the smooth style, it holds the package of the smooth
+-- ring's material for the rest of the session and sets `mod._smooth_ring_ready` when it has
+-- loaded. Loads the tracker
 -- (`PerfectThrust_tracker.lua`) as `mod._tracker` and feeds it from `hook_safe` hooks on the
 -- melee windup actions, which only observe the game: no input, timing or buff is changed. Loads
 -- the aim tracker (`PerfectThrust_aim_tracker.lua`) as `mod._aim_tracker`, which needs no hooks:
@@ -98,8 +100,86 @@ local function migrate_ring_opacity()
     mod:set("ring_opacity", nil)
 end
 
+-- ----------------------------------------------------------------------------
+-- Smooth ring material
+-- ----------------------------------------------------------------------------
+
+--- `ring_style` setting value that draws a ring with the smooth style, and the aiming ring's id of
+-- that setting.
+local RING_STYLE_SMOOTH = "smooth"
+local ADS_RING_STYLE_ID = mod._ring_settings.ADS_PREFIX .. "ring_style"
+
+--- The smooth ring's material and the package that holds it and its fill texture. The game loads
+-- that package only for its HUD in missions and the Psykhanium, so the mod holds its own reference
+-- as soon as a ring uses the smooth style; for players who keep the segmented rings the mod never
+-- loads it.
+local SMOOTH_RING_PACKAGE = "packages/ui/hud/weapon_counter/weapon_counter"
+local SMOOTH_RING_MATERIAL = "content/ui/materials/effects/forcesword_bar"
+
+--- Package references held for the whole session. They sit in a persistent table, so a DMF hot
+-- reload, which destroys and recreates the HUD element and with it the pass's material, neither
+-- takes a second reference nor loses track of the first; the game releases it when it shuts down.
+local held_packages = mod:persistent_table("held_packages")
+
+--- The reference this script took itself, the only one whose load callback reaches this script's
+-- `mod`; a reference still loading from before a DMF reload is replaced by one.
+local own_load_id = nil
+
+--- Whether the smooth ring's material is loaded; the HUD element draws a smooth ring only then and
+-- a segmented one until then. `mod._smooth_ring_missing` is set instead if the material is gone.
+mod._smooth_ring_ready = false
+mod._smooth_ring_missing = false
+
+--- Marks the smooth ring's material ready once its package has loaded, and bumps the settings
+-- version so every HUD element applies its ring style again. Does nothing once ready; if a game
+-- update moved the material out of the package, it warns once and the rings stay segmented.
+local function on_smooth_ring_package_loaded()
+    if mod._smooth_ring_ready or mod._smooth_ring_missing then
+        return
+    end
+
+    if Application.can_get_resource("material", SMOOTH_RING_MATERIAL) then
+        mod._smooth_ring_ready = true
+        mod._settings_version = mod._settings_version + 1
+    else
+        mod._smooth_ring_missing = true
+
+        mod:warning("Smooth ring material %s not found; the rings stay segmented.", SMOOTH_RING_MATERIAL)
+    end
+end
+
+--- Holds the smooth ring's package once either ring uses the smooth style, or marks the material
+-- ready if a reference held from before a DMF reload has already loaded it. A reference from
+-- before a reload that is still loading would call back the previous script's `mod`, so it is
+-- replaced by one of this script's own, taken before the old one is released.
+local function request_smooth_ring_material()
+    if settings.ring_style ~= RING_STYLE_SMOOTH and settings[ADS_RING_STYLE_ID] ~= RING_STYLE_SMOOTH then
+        return
+    end
+
+    local load_id = held_packages[SMOOTH_RING_PACKAGE]
+    local package_manager = Managers.package
+
+    if load_id then
+        if package_manager:has_loaded_id(load_id) then
+            if not mod._smooth_ring_ready then
+                on_smooth_ring_package_loaded()
+            end
+        elseif load_id ~= own_load_id then
+            own_load_id = package_manager:load(SMOOTH_RING_PACKAGE, "PerfectThrust", on_smooth_ring_package_loaded)
+            held_packages[SMOOTH_RING_PACKAGE] = own_load_id
+
+            package_manager:release(load_id)
+        end
+    elseif Application.can_get_resource("package", SMOOTH_RING_PACKAGE) then
+        own_load_id = package_manager:load(SMOOTH_RING_PACKAGE, "PerfectThrust", on_smooth_ring_package_loaded)
+        held_packages[SMOOTH_RING_PACKAGE] = own_load_id
+    end
+end
+
 --- Reads every cached setting from DMF and bumps the settings version.
--- A setting DMF returns nil for keeps its current value.
+-- A setting DMF returns nil for keeps its current value. Then holds the smooth ring's package if a
+-- ring now uses the smooth style.
 local function refresh_settings()
     for i = 1, #SETTING_IDS do
         local setting_id = SETTING_IDS[i]
@@ -111,14 +191,16 @@ local function refresh_settings()
     end
 
     mod._settings_version = mod._settings_version + 1
+
+    request_smooth_ring_material()
 end
 
 migrate_ring_opacity()
 refresh_settings()
 
 --- DMF callback for a changed setting.
--- Updates the cached value of a known setting and bumps the settings version; a nil setting id
--- refreshes every setting.
+-- Updates the cached value of a known setting, bumps the settings version and holds the smooth
+-- ring's package if a ring now uses the smooth style; a nil setting id refreshes every setting.
 -- ?string: setting_id changed setting
 mod.on_setting_changed = function (setting_id)
     if setting_id == nil then
@@ -138,6 +220,8 @@ mod.on_setting_changed = function (setting_id)
     end
 
     mod._settings_version = mod._settings_version + 1
+
+    request_smooth_ring_material()
 end
 
 -- ----------------------------------------------------------------------------
