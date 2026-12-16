@@ -4,7 +4,9 @@
 -- `on_windup_trigger` proc event (blessings such as Thrust and Slow and Steady, the Ogryn talent
 -- Crunch!, the built-in windup bonus of some weapons), and their stack caps are resolved from
 -- the buff templates rather than from a per-weapon list. Each effect's own proc conditions are
--- checked as well, so a conditional bonus is left out of windups in which it cannot stack.
+-- checked as well, so a conditional bonus is left out of windups in which it cannot stack. When
+-- the weapon special turns off during a windup, as a sprint that starts during it does, the
+-- conditions are checked again, and an effect that can no longer stack is not waited for.
 --
 -- Every stack is granted by the server and reaches a multiplayer client one round trip later.
 -- The windup action itself runs on the client too and advances the same trigger timer the
@@ -30,10 +32,17 @@
 -- effects then tracks the heavy attack threshold even with `show_heavy_threshold` off, as the READY
 -- the marker starts from, but shows the ring only while the marker runs.
 --
+-- A multiplayer client predicts its own actions, and when the server disagrees the game corrects
+-- the windup without starting it again; `on_windup_correction` then tracks it anew from its
+-- corrected start, so the ring stays for windups that started on another step than predicted. A
+-- correction that only puts the player back into the windup the client has just finished is
+-- ignored.
+--
 -- Loaded by `PerfectThrust.lua` through `mod:io_dofile` and stored as `mod._tracker`. The windup
--- hooks there feed `on_windup_start`, `on_windup_update` and `on_windup_finish`, and the HUD
--- element calls `refresh` once per frame while a windup is tracked. All state lives in module
--- locals with preallocated tables, so nothing is allocated per frame.
+-- hooks there feed `on_windup_start`, `on_windup_update`, `on_windup_finish` and
+-- `on_windup_correction`, and the HUD element calls `refresh` once per frame while a windup is
+-- tracked. All state lives in module locals with preallocated tables, so nothing is allocated per
+-- frame.
 -- module: PerfectThrust_tracker
 -- author: LucLeto
 local mod = get_mod("PerfectThrust")
@@ -130,7 +139,8 @@ local descriptor_cache = {}
 -- `observed` replicated stack count after the offset;
 -- `start_observed` `observed` when the windup started;
 -- `armed` whether the stack count has been seen at zero during this windup;
--- `confirmed` whether the effect has started stacking during this windup.
+-- `confirmed` whether the effect has started stacking during this windup;
+-- `buff_instance` and `template` the buff and its template, to check its proc conditions again.
 local effects = {}
 
 --- Scratch list of the per-effect parts of a debug line.
@@ -151,7 +161,9 @@ for i = 1, MAX_EFFECTS do
         observed = 0,
         start_observed = 0,
         armed = false,
-        confirmed = false
+        confirmed = false,
+        buff_instance = nil,
+        template = nil
     }
 end
 
@@ -176,6 +188,11 @@ end
 -- second, which completes on its own. `auto_complete_t` is the latest predicted time in action of
 -- that completion, or `math.huge` without one, `marker_start_t` the time in action of the READY the
 -- marker started from and `marker_active` whether the marker runs.
+-- `special_slot_component` is the wielded weapon's inventory slot component while a windup with
+-- effects that started with the weapon special on is tracked, so `Tracker.refresh` notices the
+-- special turning off. `fallback_threshold` is the heavy attack threshold of a windup with effects
+-- that `show_heavy_threshold` off leaves untracked but the auto-release marker could count from;
+-- the windup falls back to it for the marker alone when all its effects are dropped.
 local state = {
     active = false,
     mode = nil,
@@ -204,8 +221,16 @@ local state = {
     auto_complete_window = 0,
     auto_complete_t = math_huge,
     marker_start_t = 0,
-    marker_active = false
+    marker_active = false,
+    special_slot_component = nil,
+    fallback_threshold = nil
 }
+
+--- The windup the client itself finished last, by its action and start time, kept after the
+-- tracking state is cleared. A server correction that puts the local player back into exactly this
+-- windup is not tracked again; see `Tracker.on_windup_correction`.
+local finished_action = nil
+local finished_start_t = 0
 
 -- ----------------------------------------------------------------------------
 -- Effect discovery
@@ -361,8 +386,15 @@ local function _observed_stacks(buff_extension, effect)
     return observed > 0 and observed or 0
 end
 
---- Stops tracking and clears the windup state.
+--- Stops tracking and clears the windup state, and the buff references of the effects it used.
 local function _reset_state()
+    for i = 1, state.effect_count do
+        local effect = effects[i]
+
+        effect.buff_instance = nil
+        effect.template = nil
+    end
+
     state.active = false
     state.mode = nil
     state.tracks_heavy = false
@@ -388,6 +420,8 @@ local function _reset_state()
     state.auto_complete_t = math_huge
     state.marker_start_t = 0
     state.marker_active = false
+    state.special_slot_component = nil
+    state.fallback_threshold = nil
 end
 
 -- ----------------------------------------------------------------------------
@@ -945,6 +979,8 @@ Tracker.on_windup_start = function (action, t)
                 -- or rising again, so a late-replicated old stack count can never confirm an effect.
                 effect.armed = effect.observed == 0
                 effect.confirmed = false
+                effect.buff_instance = buff_instance
+                effect.template = template
 
                 if count == MAX_EFFECTS then
                     break
@@ -975,13 +1011,16 @@ Tracker.on_windup_start = function (action, t)
 
     -- With `show_heavy_threshold` off the threshold was resolved for the marker alone: a windup
     -- without effects tracks it as the READY the marker starts from and shows the ring only while
-    -- the marker runs, and a windup with effects shows them as without the threshold.
+    -- the marker runs, and a windup with effects shows them as without the threshold, keeping it
+    -- for the marker in case all its effects are dropped.
     local marker_only = false
+    local fallback_threshold = nil
 
     if heavy_threshold and not show_heavy_threshold then
         if count == 0 and parser then
             marker_only = true
         else
+            fallback_threshold = parser and heavy_threshold or nil
             heavy_threshold = nil
         end
     end
@@ -1036,6 +1075,13 @@ Tracker.on_windup_start = function (action, t)
     state.auto_complete_t = parser and auto_complete_t - t or math_huge
     state.marker_start_t = 0
     state.marker_active = false
+    state.fallback_threshold = fallback_threshold
+
+    -- The effects' conditions were checked with the weapon special as it is now. While it is on,
+    -- it is watched, as it can turn off during the windup.
+    local inventory_slot_component = count > 0 and action._inventory_slot_component
+
+    state.special_slot_component = type(inventory_slot_component) == "table" and inventory_slot_component.special_active and inventory_slot_component or nil
 
     if mod._settings.debug_logging then
         -- How much of the hold was done before the windup, `released` when the heavy attack input had
@@ -1083,7 +1129,7 @@ Tracker.on_windup_update = function (action, time_in_action)
     end
 end
 
---- Stops tracking when the tracked windup finishes.
+--- Stops tracking when the tracked windup finishes, and remembers it as the windup the client left.
 -- Called after `ActionWindup.finish`. `ActionBlockWindup` inherits its finish from `ActionBlock`
 -- and is not hooked; its end is caught by the weapon_action check in `Tracker.refresh`.
 -- tab: action windup action instance
@@ -1095,19 +1141,189 @@ Tracker.on_windup_finish = function (action, reason, data, time_in_action)
         return
     end
 
+    finished_action = action
+    finished_start_t = state.start_t
+
     _debug_finish(reason)
     _debug_auto_complete(data, time_in_action)
     _reset_state()
+end
+
+--- Tracks a windup anew when a server correction started it on another step than predicted.
+-- Called after `ActionWindup.server_correction_occurred` or
+-- `ActionBlockWindup.server_correction_occurred`. When the server's state of the local player
+-- differs from the client's prediction, the game copies the server's components over the
+-- predicted ones, calls `server_correction_occurred` on the action that runs in them, without
+-- `start` and without finishing the action it replaces, and resimulates the fixed steps since.
+-- A windup that the server started on an earlier or later step, or that the client had not started
+-- yet, therefore never reaches `on_windup_start`, and the weapon_action check in `Tracker.refresh`
+-- would drop it for the rest of the attack. Tight attack chains are prone to this: the buffered
+-- input starts the windup on the very step the previous attack allows it, and client and server can
+-- disagree on that step, as after the Penitent Eviscerator's special attack, which saws into the
+-- first enemy it hits and allows no chain until it pulls out. This tracks the corrected windup as
+-- `on_windup_start` does, from its corrected start; the resimulation that follows brings the time
+-- in action and the trigger count up to date before the next refresh. A correction that keeps the
+-- tracked windup and its start changes nothing, and one that leaves the windup is ended by
+-- `Tracker.refresh`.
+--
+-- The most common correction puts the player back into the very windup the client has just
+-- finished for its attack, because the server has not started that attack yet. The resimulation
+-- usually finishes the windup again within the same frame; otherwise the client runs it for a
+-- few more frames while the swing is already shown. Such a windup is not tracked again, so the
+-- ring does not flash back after the swing starts, the same as before corrections were tracked.
+-- tab: action windup action instance that runs in the corrected state
+-- string: correction_method `new_action`, `resimulate` or `leave_action`
+Tracker.on_windup_correction = function (action, correction_method)
+    if correction_method == "leave_action" or not action._is_local_unit or not action._is_human_controlled then
+        return
+    end
+
+    local weapon_action_component = action._weapon_action_component
+
+    if not weapon_action_component then
+        return
+    end
+
+    local start_t = weapon_action_component.start_t
+
+    if action == finished_action and start_t == finished_start_t then
+        return
+    end
+
+    local action_name = weapon_action_component.current_action_name
+
+    if state.active and state.action == action and state.start_t == start_t and state.action_name == action_name then
+        return
+    end
+
+    if state.active then
+        _debug_finish("server correction")
+        _reset_state()
+    end
+
+    if mod._settings.debug_logging then
+        mod:info(DEBUG_PREFIX .. "windup %s corrected by the server (%s), tracked from its corrected start", tostring(action_name), tostring(correction_method))
+    end
+
+    return Tracker.on_windup_start(action, start_t)
 end
 
 -- ----------------------------------------------------------------------------
 -- Per-frame refresh
 -- ----------------------------------------------------------------------------
 
+--- Stops waiting for stacks that can no longer come once the weapon special has turned off during
+-- the windup. Entering a sprint turns the special off and keeps the windup running
+-- (`Interrupt.action` on `started_sprint`). A sprint starts again during a windup when a queued
+-- attack input had stopped it, as in a chain into the Penitent Eviscerator's special windup, whose
+-- windup bonus stacks only while the special is on. So each effect's proc conditions are checked
+-- again, as at the windup start. An effect that fails them and has not stacked during this windup
+-- is dropped. One that has keeps the stacks it has, which become its maximum: the game keeps them
+-- for the attack, but holding on adds no more. The effects that pass stay as they are, and the
+-- ring is spread again over the effects left. With none left, the windup is tracked for its heavy
+-- attack threshold from here on, or for the auto-release marker alone when `show_heavy_threshold`
+-- is off, and tracking ends when there is neither. Called once by `Tracker.refresh`, the first
+-- time it sees the special off.
+local function _stop_effects_without_special()
+    state.special_slot_component = nil
+
+    local count = state.effect_count
+    local action_settings = state.action._action_settings
+    local time_in_action = state.time_in_action
+    local t = state.start_t + time_in_action
+    local stacking = 0
+    local kept = 0
+
+    for i = 1, count do
+        local effect = effects[i]
+        local keep = true
+
+        if _can_proc_on_windup(effect.buff_instance, effect.template, action_settings, t, effect.child_name) then
+            stacking = stacking + 1
+        elseif effect.confirmed then
+            local observed = _observed_stacks(state.buff_extension, effect)
+
+            effect.observed = observed
+            effect.cap = observed > 0 and observed or 1
+            effect.needed = 0
+            effect.ready_t = time_in_action
+        else
+            keep = false
+        end
+
+        if keep then
+            kept = kept + 1
+            effects[i] = effects[kept]
+            effects[kept] = effect
+        end
+    end
+
+    if stacking == count then
+        if mod._settings.debug_logging then
+            mod:info(DEBUG_PREFIX .. "weapon special off after %.2fs, every effect can still stack", time_in_action)
+        end
+
+        return
+    end
+
+    for i = kept + 1, count do
+        local effect = effects[i]
+
+        effect.buff_instance = nil
+        effect.template = nil
+    end
+
+    state.effect_count = kept
+
+    if mod._settings.debug_logging then
+        mod:info(DEBUG_PREFIX .. "weapon special off after %.2fs, %d of %d effects can still stack, %d dropped: %s", time_in_action, stacking, count, count - kept, kept > 0 and _debug_effects() or "none left")
+    end
+
+    if kept > 0 then
+        if state.tracks_heavy then
+            local heavy_threshold = state.heavy_threshold
+            local ready_t = heavy_threshold
+
+            for i = 1, kept do
+                local effect_ready_t = effects[i].ready_t
+
+                if effect_ready_t > ready_t then
+                    ready_t = effect_ready_t
+                end
+            end
+
+            state.ready_t = ready_t
+            state.heavy_fraction = ready_t > 0 and heavy_threshold / ready_t or 0
+        end
+
+        return
+    end
+
+    if state.tracks_heavy then
+        state.mode = MODE_HEAVY_READINESS
+
+        return
+    end
+
+    local fallback_threshold = state.fallback_threshold
+
+    if fallback_threshold then
+        state.mode = MODE_HEAVY_READINESS
+        state.heavy_threshold = fallback_threshold
+        state.marker_only = true
+
+        return
+    end
+
+    _debug_finish("weapon special off")
+    _reset_state()
+end
+
 --- Updates the tracked effects and returns what the ring should show.
 -- Called by the HUD element every frame while a windup is tracked. Stops tracking first when the
 -- player unit is gone or the weapon_action component no longer runs the tracked windup, which
--- covers a missed finish, a cancel, a weapon switch, death and rollbacks. The unit is checked
+-- covers a missed finish, a cancel, a weapon switch, death and server corrections that leave the
+-- windup; `Tracker.on_windup_correction` tracks a corrected windup anew first. The unit is checked
 -- first, so the cached component of a despawned unit is never read; it keeps the windup's values,
 -- so only `ALIVE` would end such a windup anyway.
 --
@@ -1129,6 +1345,9 @@ end
 -- time up to its expected cap in `predicted` mode for predictable effects and by the replicated
 -- stacks otherwise. Effects that are not confirmed yet hold the fill below full. READY follows the
 -- same rule as above and additionally waits for the heavy threshold.
+--
+-- When the weapon special was on at the windup start and has turned off since, the effects that
+-- can no longer stack are stopped first; see `_stop_effects_without_special`.
 --
 -- Whichever way READY is reached, it starts the auto-release marker when the automatic completion
 -- of the heavy attack input is predicted far enough ahead. The marker's progress comes with every
@@ -1187,6 +1406,15 @@ Tracker.refresh = function (timing_mode)
         end
 
         return true, fill, state.ready, false, marker
+    end
+
+    local special_slot_component = state.special_slot_component
+
+    if special_slot_component and not special_slot_component.special_active then
+        _stop_effects_without_special()
+
+        -- The windup in the mode it is in now, or hidden when its tracking ended.
+        return Tracker.refresh(timing_mode)
     end
 
     local buff_extension = state.buff_extension
@@ -1370,13 +1598,17 @@ Tracker.fill = function ()
     return state.fill
 end
 
---- Stops tracking; used on game state changes, when the mod is enabled or disabled and when the
--- HUD element is created in a HUD whose player is not the local player.
+--- Stops tracking and forgets the finished windup; used on game state changes, when the mod is
+-- enabled or disabled and when the HUD element is created in a HUD whose player is not the local
+-- player.
 -- ?string: reason why a tracked windup ended, for the debug output; omitted, nothing is written
 Tracker.reset = function (reason)
     if reason and state.active then
         _debug_finish(reason)
     end
+
+    finished_action = nil
+    finished_start_t = 0
 
     _reset_state()
 end

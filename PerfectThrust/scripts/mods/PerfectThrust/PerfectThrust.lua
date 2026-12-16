@@ -255,18 +255,32 @@ local function on_windup_fixed_update(self, dt, t, time_in_action)
     Tracker.on_windup_update(self, time_in_action)
 end
 
+--- Forwards a server correction that leaves a windup action running to the tracker.
+-- The game calls it after a misprediction, instead of `start`, on the action that runs in the
+-- server's state.
+-- tab: self windup action instance
+-- param: unit player unit
+-- int: from_frame first fixed frame of the correction
+-- int: to_frame fixed frame the resimulation runs to
+-- string: correction_method `new_action`, `resimulate` or `leave_action`
+local function on_windup_server_correction(self, unit, from_frame, to_frame, correction_method)
+    Tracker.on_windup_correction(self, correction_method)
+end
+
 -- Melee windups: the charge before a light or heavy attack is released.
 mod:hook_safe(CLASS.ActionWindup, "start", on_windup_start)
 mod:hook_safe(CLASS.ActionWindup, "fixed_update", on_windup_fixed_update)
 mod:hook_safe(CLASS.ActionWindup, "finish", function (self, reason, data, t, time_in_action)
     Tracker.on_windup_finish(self, reason, data, time_in_action)
 end)
+mod:hook_safe(CLASS.ActionWindup, "server_correction_occurred", on_windup_server_correction)
 
 -- Shield block-windups: heavy attacks charged from a block. ActionBlockWindup inherits finish from
 -- ActionBlock; instead of hooking that shared base method, its end is caught by the tracker's
 -- per-frame weapon_action check.
 mod:hook_safe(CLASS.ActionBlockWindup, "start", on_windup_start)
 mod:hook_safe(CLASS.ActionBlockWindup, "fixed_update", on_windup_fixed_update)
+mod:hook_safe(CLASS.ActionBlockWindup, "server_correction_occurred", on_windup_server_correction)
 
 -- ----------------------------------------------------------------------------
 -- DMF callbacks
