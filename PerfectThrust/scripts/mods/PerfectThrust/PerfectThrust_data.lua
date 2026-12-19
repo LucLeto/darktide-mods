@@ -3,9 +3,11 @@
 -- indicator`: display mode, READY timing, heavy attack threshold, auto-release marker, ring style,
 -- crosshair following, ring size, thickness, horizontal and vertical offset, READY pulse, the
 -- unfilled, charging, heavy attack available, READY, READY pulse and auto-release marker colours
--- and the auto-release marker size. `Aiming indicator`: the aiming blessings switch and the aiming
--- ring's own display mode, ring style, crosshair following, size, thickness, offsets, READY pulse
--- and colours, without the heavy attack available colour and the auto-release marker settings.
+-- and the auto-release marker size. `Aiming indicator`: the aiming blessings switch, the aiming
+-- ring's own display mode, the 100% critical chance marker switch, and the aiming ring's ring
+-- style, crosshair following, size, thickness, offsets, READY pulse, colours and critical chance
+-- marker colour and size, without the heavy attack available colour and the auto-release marker
+-- settings.
 -- `Miscellaneous`: debug output, which covers both rings. Every option has a tooltip. Colours are
 -- DMF colour pickers with alpha, stored as `{ a, r, g, b }`; the melee ring's alpha replaces the
 -- opacity setting of earlier versions, which `PerfectThrust.lua` migrates once.
@@ -59,7 +61,13 @@ local aim_widgets = {
         default_value = true,
         tooltip = "show_ads_blessings_tooltip"
     },
-    RingSettings.widget(ADS_PREFIX, "display_mode")
+    RingSettings.widget(ADS_PREFIX, "display_mode"),
+    {
+        setting_id = "show_crit_marker",
+        type = "checkbox",
+        default_value = true,
+        tooltip = "show_crit_marker_tooltip"
+    }
 }
 
 RingSettings.append_widgets(aim_widgets, ADS_PREFIX, APPEARANCE_IDS)

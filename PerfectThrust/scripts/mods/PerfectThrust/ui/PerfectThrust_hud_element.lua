@@ -10,14 +10,19 @@
 -- and each segment it leaves gets its READY colour and size back. Without a tracked windup and
 -- with the `show_ads_blessings` setting on, it asks the
 -- aim tracker instead, which fills the same ring while aiming blessings build and reports READY
--- once they are at their maximum. Each of the two rings has its own display mode, crosshair
+-- once they are at their maximum. While aiming with Surgical and the `show_crit_marker` setting on,
+-- the aim tracker also reports the 100% critical chance marker, drawn as one segment in its own
+-- colour and at its own size, 1.5 times the others by default, where the fill reaches the earliest
+-- step from which the aimed shot's critical strike is certain; it stays on the READY ring. Each of
+-- the two rings has its own display mode, crosshair
 -- following, size, position, READY pulse and colours (amber charging, lime heavy attack available,
--- green READY and the white auto-release marker of the melee ring by default); the element applies
+-- green READY and the white auto-release marker of the melee ring and the cyan critical chance
+-- marker of the aiming ring by default); the element applies
 -- the settings of the ring it shows. It feeds the trackers only in a HUD whose player is the local
 -- player: DMF also adds it to the spectator HUD of another player, where it clears both trackers
 -- once when created and then stays hidden. Colours and geometry are only rewritten when the lit
--- count, the READY or heavy attack state, the pulse colour phase, the marker segment, the shown
--- ring or the settings change; when only the marker moves, only the segment it leaves and the one
+-- count, the READY or heavy attack state, the pulse colour phase, a marker's segment, the shown
+-- ring or the settings change; when only a marker moves, only the segment it leaves and the one
 -- it reaches are rewritten. With its `follow_crosshair` setting on, the shown
 -- ring moves with the game's crosshair as camera sway, weapon sway and recoil move it, on top of
 -- its offset settings.
@@ -27,7 +32,8 @@
 -- filled arc, exactly as far as the fill reaches, is an anti-aliased band drawn through the GUI
 -- mask in the fill colour, and the rest of the circle a band of triangles in the unfilled colour.
 -- At READY the whole band is the READY colour, and the auto-release marker is a tick across it,
--- moving clockwise from the top at its exact progress. Only the shown ring's style is drawn.
+-- moving clockwise from the top at its exact progress. The critical chance marker is such a tick at
+-- its exact share of the ring, before and after READY. Only the shown ring's style is drawn.
 --
 -- Loaded by DMF from the `register_hud_element` call in `PerfectThrust.lua` and returned as the
 -- `HudElementPerfectThrust` class, with the crosshair's visibility groups and without the HUD
@@ -94,13 +100,15 @@ local MARKER_LAYER = 2
 local CROSSHAIR_SNAP_DT = 1
 
 --- Default segment colours `{ a, r, g, b }` of the unlit, charging, heavy attack available and
--- READY states and of the auto-release marker, the colour settings' defaults. Used when a colour
--- setting is invalid, `SEG_READY_COLOR` also for the READY pulse colour; never written.
+-- READY states, of the auto-release marker and of the critical chance marker, the colour settings'
+-- defaults. Used when a colour setting is invalid, `SEG_READY_COLOR` also for the READY pulse
+-- colour; never written.
 local SEG_DIM_COLOR = RingSettings.default_value("unfilled_color")
 local SEG_LIT_COLOR = RingSettings.default_value("charging_color")
 local SEG_HEAVY_COLOR = RingSettings.default_value("heavy_available_color")
 local SEG_READY_COLOR = RingSettings.default_value("ready_color")
 local SEG_MARKER_COLOR = RingSettings.default_value("auto_release_marker_color")
+local SEG_CRIT_MARKER_COLOR = RingSettings.default_value("crit_marker_color")
 
 --- Style id and unit circle position of each segment, precomputed so the per-frame loops build no strings.
 local SEGMENT_STYLE_IDS = {}
@@ -199,6 +207,33 @@ local function _marker_segment(progress)
         return SEGMENT_COUNT
     elseif segment < 1 then
         return 1
+    end
+
+    return segment
+end
+
+--- Returns the segment the 100% critical chance marker is drawn on.
+-- The fill reads as having reached the marker when the segment before it lights, so the marker is
+-- drawn on the first segment whose predecessor lights only once the fill has reached the marker's
+-- share: `_lit_count` lights segment `i - 1` from a fill of `(i - 1.5) / SEGMENT_COUNT`, and the
+-- first segment at any fill, so the marker is never drawn on the second. A marker at the start of
+-- the ring, reached already, is drawn on the first segment; one so close to the end that no
+-- segment can show it without being early is not drawn.
+-- ?number: progress the marker's share of the ring from 0 to 1, or nil without a marker
+-- treturn: int marker segment from 1 to `SEGMENT_COUNT`, or 0 without a drawn marker
+local function _crit_segment(progress)
+    if not progress then
+        return 0
+    elseif progress <= 0 then
+        return 1
+    end
+
+    local segment = math_ceil(progress * SEGMENT_COUNT + 1.5)
+
+    if segment > SEGMENT_COUNT then
+        return 0
+    elseif segment < 3 then
+        return 3
     end
 
     return segment
@@ -389,8 +424,10 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self._radius = 32
     self._thickness = 3
     self._marker_size_scale = 2
+    self._crit_marker_size_scale = 1.5
     self._thickness_scale = 1
     self._sized_marker = 0
+    self._sized_crit_marker = 0
     self._shown = false
     self._source = nil
     self._ready_seen = false
@@ -402,6 +439,7 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self._ready_color = { 0, 0, 0, 0 }
     self._pulse_color = { 0, 0, 0, 0 }
     self._marker_color = { 0, 0, 0, 0 }
+    self._crit_marker_color = { 0, 0, 0, 0 }
     self._following_crosshair = false
     self._crosshair_x = 0
     self._crosshair_y = 0
@@ -420,6 +458,7 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self._smooth_fill_style = widgets_by_name.smooth_fill.style.fill
     self._smooth_fill = 0
     self._smooth_marker = -1
+    self._smooth_crit_marker = -1
     self._smooth_segments = SMOOTH_MIN_SEGMENTS
     self._smooth_cos = Script.new_array(SMOOTH_MAX_SEGMENTS)
     self._smooth_sin = Script.new_array(SMOOTH_MAX_SEGMENTS)
@@ -427,6 +466,7 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
     self._smooth_inner_radius = 0
     self._smooth_outer_radius = 0
     self._smooth_marker_half_length = 0
+    self._smooth_crit_half_length = 0
     self._smooth_marker_half_width = 0
 
     self:_clear_render_cache()
@@ -437,7 +477,7 @@ HudElementPerfectThrust.init = function (self, parent, draw_layer, start_scale)
 end
 
 --- Forgets the last drawn lit count or smooth fill, READY and heavy attack state, pulse colour
--- phase and marker segment, so the next refresh rewrites every segment colour or the smooth fill.
+-- phase and marker segments, so the next refresh rewrites every segment colour or the smooth fill.
 HudElementPerfectThrust._clear_render_cache = function (self)
     self._last_lit = nil
     self._last_fill = nil
@@ -445,6 +485,7 @@ HudElementPerfectThrust._clear_render_cache = function (self)
     self._last_heavy = nil
     self._last_pulse = nil
     self._last_marker = nil
+    self._last_crit_marker = nil
 end
 
 --- Updates the ring from the tracker once per frame.
@@ -457,7 +498,9 @@ end
 -- shown ring's settings when that ring or the settings changed, starts the pulse the first time
 -- the heavy attack becomes available before READY and the first time READY is reached, and
 -- advances it. The auto-release marker comes from the tracker each frame and runs on its own time,
--- so the pulse neither delays nor restarts it; the aim tracker never reports one.
+-- so the pulse neither delays nor restarts it; the aim tracker never reports one. The aim tracker
+-- reports the critical chance marker instead, with the local player for its base chance; the melee
+-- tracker never does.
 -- number: dt frame delta time
 -- number: t time
 -- tab: ui_renderer active UI renderer
@@ -471,14 +514,16 @@ HudElementPerfectThrust.update = function (self, dt, t, ui_renderer, render_sett
     end
 
     local settings = mod._settings
-    local source, visible, fill, ready, heavy_available, marker
+    local source, visible, fill, ready, heavy_available, marker, crit_marker
 
     if Tracker.is_charging_heavy_attack() then
         source = SOURCE_WINDUP
         visible, fill, ready, heavy_available, marker = Tracker.refresh(settings.timing_mode)
     elseif settings.show_ads_blessings then
+        local parent = self._parent
+
         source = SOURCE_AIM
-        visible, fill, ready = AimTracker.refresh(self._parent:player_extensions())
+        visible, fill, ready, crit_marker = AimTracker.refresh(parent:player_extensions(), parent:player())
         heavy_available = false
     else
         -- Aim tracking was turned off: drop an aim that is still open.
@@ -541,7 +586,7 @@ HudElementPerfectThrust.update = function (self, dt, t, ui_renderer, render_sett
         end
     end
 
-    self:_refresh_ring(fill, ready, heavy_available, marker)
+    self:_refresh_ring(fill, ready, heavy_available, marker, crit_marker)
 
     if self._pulse_remaining > 0 then
         local remaining = self._pulse_remaining - dt
@@ -556,7 +601,7 @@ HudElementPerfectThrust.update = function (self, dt, t, ui_renderer, render_sett
             self:_apply_geometry(1)
 
             -- Back to the READY colour on the frame the segments return to their normal size.
-            self:_refresh_ring(fill, ready, heavy_available, marker)
+            self:_refresh_ring(fill, ready, heavy_available, marker, crit_marker)
         end
     end
 end
@@ -618,31 +663,36 @@ HudElementPerfectThrust._draw_widgets = function (self, dt, t, input_service, ui
 end
 
 --- Colours the segments for a fill, READY and heavy attack state, pulse colour phase and marker
--- segment, when any of them changed since the last call.
+-- segments, when any of them changed since the last call.
 -- At READY every segment is lit in the READY colour, or in the READY pulse colour while the
 -- READY pulse runs, except the auto-release marker's segment, which has the marker colour and,
 -- through `_resize_marker`, the marker size. Before READY the lit segments use the heavy attack
--- available colour once the heavy attack is available, and the charging colour before that. When
--- only the marker moved, the segment it left gets its colour back and the one it reached the
--- marker colour; anything else rewrites every segment's colour. A smooth ring is refreshed by
--- `_refresh_smooth_ring` instead.
+-- available colour once the heavy attack is available, and the charging colour before that. The
+-- critical chance marker's segment (`_crit_segment`) has its own colour and, through
+-- `_resize_crit_marker`, its own size, before and at READY; only the aiming ring has it, and only
+-- the melee ring the auto-release marker. When only a marker moved, the segment it left gets its
+-- colour back and the one it reached the marker colour; anything else rewrites every segment's
+-- colour. A smooth ring is refreshed by `_refresh_smooth_ring` instead.
 -- number: fill fill fraction from 0 to 1
 -- bool: ready whether every tracked effect is at its maximum
 -- ?bool: heavy_available whether the heavy attack is available while the effects still build
 -- ?number: marker_progress auto-release marker progress from 0 to 1, or nil without a marker
-HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_available, marker_progress)
+-- ?number: crit_progress the critical chance marker's share of the ring, or nil without a marker
+HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_available, marker_progress, crit_progress)
     if self._smooth then
-        return self:_refresh_smooth_ring(fill, ready, heavy_available, marker_progress)
+        return self:_refresh_smooth_ring(fill, ready, heavy_available, marker_progress, crit_progress)
     end
 
     local lit = ready and SEGMENT_COUNT or _lit_count(fill)
     local pulse = ready and self._pulse_remaining > 0
     local heavy = not ready and heavy_available or false
     local marker = ready and _marker_segment(marker_progress) or 0
+    local crit = _crit_segment(crit_progress)
     local last_marker = self._last_marker
+    local last_crit = self._last_crit_marker
     local ring_unchanged = lit == self._last_lit and ready == self._last_ready and heavy == self._last_heavy and pulse == self._last_pulse
 
-    if ring_unchanged and marker == last_marker then
+    if ring_unchanged and marker == last_marker and crit == last_crit then
         return
     end
 
@@ -651,6 +701,7 @@ HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_avail
     self._last_heavy = heavy
     self._last_pulse = pulse
     self._last_marker = marker
+    self._last_crit_marker = crit
 
     local lit_color
 
@@ -667,9 +718,13 @@ HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_avail
     local style = widget.style
 
     if ring_unchanged then
-        -- Only the marker moved.
+        -- Only a marker moved.
         if last_marker > 0 then
             _paint_segment(style, last_marker, last_marker <= lit and lit_color or dim_color)
+        end
+
+        if last_crit > 0 then
+            _paint_segment(style, last_crit, last_crit <= lit and lit_color or dim_color)
         end
     else
         for i = 1, SEGMENT_COUNT do
@@ -683,6 +738,10 @@ HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_avail
         end
     end
 
+    if crit > 0 then
+        _paint_segment(style, crit, self._crit_marker_color)
+    end
+
     if marker > 0 then
         _paint_segment(style, marker, self._marker_color)
     end
@@ -691,12 +750,17 @@ HudElementPerfectThrust._refresh_ring = function (self, fill, ready, heavy_avail
         self:_resize_marker(marker)
     end
 
+    if crit ~= self._sized_crit_marker then
+        self:_resize_crit_marker(crit)
+    end
+
     widget.dirty = true
 end
 
 --- Positions and sizes every segment on the ring.
 -- Each segment is a square of the thickness setting, centred on the ring's radius; the
--- auto-release marker's segment is `auto_release_marker_size` times as large, on its own layer.
+-- auto-release marker's segment is `auto_release_marker_size` times as large and the critical
+-- chance marker's `crit_marker_size` times, on their own layer.
 -- A smooth ring is sized by `_apply_smooth_geometry` instead.
 -- number: thickness_scale multiplier of the segment size, above 1 during the READY pulse
 HudElementPerfectThrust._apply_geometry = function (self, thickness_scale)
@@ -729,6 +793,12 @@ HudElementPerfectThrust._apply_geometry = function (self, thickness_scale)
         _size_segment(style, marker, radius, segment_size * self._marker_size_scale, MARKER_LAYER)
     end
 
+    local crit = self._sized_crit_marker
+
+    if crit > 0 then
+        _size_segment(style, crit, radius, segment_size * self._crit_marker_size_scale, MARKER_LAYER)
+    end
+
     widget.dirty = true
 end
 
@@ -751,6 +821,29 @@ HudElementPerfectThrust._resize_marker = function (self, marker)
 
     if marker > 0 then
         _size_segment(style, marker, radius, segment_size * self._marker_size_scale, MARKER_LAYER)
+    end
+end
+
+--- Moves the critical chance marker's size to another segment, as `_resize_marker` does for the
+-- auto-release marker: the segment it left gets the normal size and layer back, and the new one
+-- `crit_marker_size` times the segment size on the marker layer, at the current pulse scale. The
+-- caller marks the widget dirty; `_sized_crit_marker` is above 0 only while a segmented aiming ring
+-- shows the marker.
+-- int: crit marker segment from 1 to `SEGMENT_COUNT`, or 0 without a marker
+HudElementPerfectThrust._resize_crit_marker = function (self, crit)
+    local previous = self._sized_crit_marker
+    local style = self._widgets_by_name.ring.style
+    local radius = self._radius
+    local segment_size = self._thickness * self._thickness_scale
+
+    self._sized_crit_marker = crit
+
+    if previous > 0 then
+        _size_segment(style, previous, radius, segment_size, SEGMENT_LAYER)
+    end
+
+    if crit > 0 then
+        _size_segment(style, crit, radius, segment_size * self._crit_marker_size_scale, MARKER_LAYER)
     end
 end
 
@@ -815,10 +908,10 @@ HudElementPerfectThrust._apply_smooth_settings = function (self)
     fill_offset[2] = -box_size * 0.5 - font_size * SMOOTH_FILL_GLYPH_DROP
 end
 
---- Sizes the smooth ring's band and auto-release marker for a pulse scale.
+--- Sizes the smooth ring's band and markers for a pulse scale.
 -- The band is the thickness setting wide, centred on the ring's radius, in the mask and in the
--- unfilled arc alike. The marker is a tick across the ring, as wide as the band and
--- `auto_release_marker_size` times as long.
+-- unfilled arc alike. Each marker is a tick across the ring, as wide as the band and
+-- `auto_release_marker_size` or `crit_marker_size` times as long.
 -- number: thickness_scale multiplier of the band thickness, above 1 during the READY pulse
 HudElementPerfectThrust._apply_smooth_geometry = function (self, thickness_scale)
     local radius = self._radius
@@ -829,22 +922,35 @@ HudElementPerfectThrust._apply_smooth_geometry = function (self, thickness_scale
     self._smooth_inner_radius = radius - half_band
     self._smooth_outer_radius = radius + half_band
     self._smooth_marker_half_length = half_band * self._marker_size_scale
+    self._smooth_crit_half_length = half_band * self._crit_marker_size_scale
     self._smooth_marker_half_width = half_band
     self._smooth_mask_style.material_values.SizeThicknessOutline[2] = band / self._smooth_mask_size
 end
 
---- Updates the smooth ring for a fill, READY and heavy attack state, pulse colour phase and
--- auto-release marker progress.
+--- Updates the smooth ring for a fill, READY and heavy attack state, pulse colour phase,
+-- auto-release marker progress and critical chance marker share.
 -- The fill is drawn at its exact fraction, all of it at READY; the fill glyph gets the READY
 -- colour, the READY pulse colour while the READY pulse runs, the heavy attack available colour
--- once the heavy attack is available and the charging colour before that. The marker is stored at
--- its exact progress for `_draw_smooth_ring`, only at READY. The mask's arc only changes with the
--- fill and the glyph's colour only with the state.
+-- once the heavy attack is available and the charging colour before that. The auto-release marker
+-- is stored at its exact progress for `_draw_smooth_ring`, only at READY, and the critical chance
+-- marker at its exact share, before and at READY. The mask's arc only changes with the fill and the
+-- glyph's colour only with the state.
 -- number: fill fill fraction from 0 to 1
 -- bool: ready whether every tracked effect is at its maximum
 -- ?bool: heavy_available whether the heavy attack is available while the effects still build
 -- ?number: marker_progress auto-release marker progress from 0 to 1, or nil without a marker
-HudElementPerfectThrust._refresh_smooth_ring = function (self, fill, ready, heavy_available, marker_progress)
+-- ?number: crit_progress the critical chance marker's share of the ring, or nil without a marker
+HudElementPerfectThrust._refresh_smooth_ring = function (self, fill, ready, heavy_available, marker_progress, crit_progress)
+    if not crit_progress then
+        self._smooth_crit_marker = -1
+    elseif crit_progress > 1 then
+        self._smooth_crit_marker = 1
+    elseif crit_progress < 0 then
+        self._smooth_crit_marker = 0
+    else
+        self._smooth_crit_marker = crit_progress
+    end
+
     if ready then
         fill = 1
 
@@ -908,9 +1014,11 @@ end
 --- Draws the smooth ring at the ring node and the crosshair offset.
 -- Above an empty fill, the mask widget writes the filled arc into the GUI mask and the fill glyph
 -- shows through it in the fill colour. Below a full fill, the rest of the circle is drawn as
--- triangles in the unfilled colour; at READY with a marker, the marker tick on top. A marker only
--- exists at a full fill, so at most one of the two is drawn, and neither in a fully transparent
--- colour. The triangles are faded with the HUD like the widgets' passes.
+-- triangles in the unfilled colour; at READY with an auto-release marker, that marker's tick
+-- instead, as it only exists at a full fill. The critical chance marker's tick is drawn on top,
+-- before and at READY; only the aiming ring has it, and only the melee ring the auto-release
+-- marker. Nothing is drawn in a fully transparent colour. The triangles are faded with the HUD like
+-- the widgets' passes.
 -- tab: ui_renderer active UI renderer
 -- tab: render_settings render settings
 HudElementPerfectThrust._draw_smooth_ring = function (self, ui_renderer, render_settings)
@@ -923,15 +1031,19 @@ HudElementPerfectThrust._draw_smooth_ring = function (self, ui_renderer, render_
     end
 
     local unfilled = fill < 1
+    local crit = self._smooth_crit_marker
 
-    if not unfilled and self._smooth_marker < 0 then
+    if not unfilled and self._smooth_marker < 0 and crit < 0 then
         return
     end
 
+    local alpha_multiplier = (render_settings.alpha_multiplier or 1) * (ui_renderer.alpha_multiplier or 1)
     local color = unfilled and self._dim_color or self._marker_color
-    local alpha = color[1] * (render_settings.alpha_multiplier or 1) * (ui_renderer.alpha_multiplier or 1)
+    local alpha = (unfilled or self._smooth_marker >= 0) and color[1] * alpha_multiplier or 0
+    local crit_color = self._crit_marker_color
+    local crit_alpha = crit >= 0 and crit_color[1] * alpha_multiplier or 0
 
-    if alpha <= 0 then
+    if alpha <= 0 and crit_alpha <= 0 then
         return
     end
 
@@ -942,12 +1054,19 @@ HudElementPerfectThrust._draw_smooth_ring = function (self, ui_renderer, render_
     local y = (position[2] + offset[2]) * scale
     local layer = (render_settings.start_layer or 0) + position[3]
     local intensity = (render_settings.color_intensity_multiplier or 1) * (ui_renderer.color_intensity_multiplier or 1)
+    local gui = ui_renderer.gui
 
-    if unfilled then
-        return self:_draw_smooth_unfilled(ui_renderer.gui, scale, x, y, fill, layer + SMOOTH_UNFILLED_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+    if alpha > 0 then
+        if unfilled then
+            self:_draw_smooth_unfilled(gui, scale, x, y, fill, layer + SMOOTH_UNFILLED_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+        else
+            self:_draw_smooth_marker(gui, scale, x, y, self._smooth_marker, self._smooth_marker_half_length, layer + SMOOTH_MARKER_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+        end
     end
 
-    return self:_draw_smooth_marker(ui_renderer.gui, scale, x, y, self._smooth_marker, layer + SMOOTH_MARKER_LAYER, Color(alpha, color[2] * intensity, color[3] * intensity, color[4] * intensity))
+    if crit_alpha > 0 then
+        return self:_draw_smooth_marker(gui, scale, x, y, crit, self._smooth_crit_half_length, layer + SMOOTH_MARKER_LAYER, Color(crit_alpha, crit_color[2] * intensity, crit_color[3] * intensity, crit_color[4] * intensity))
+    end
 end
 
 --- Draws the smooth ring's unfilled arc as triangles, from a fill fraction clockwise to the top.
@@ -987,21 +1106,22 @@ HudElementPerfectThrust._draw_smooth_unfilled = function (self, gui, scale, x, y
     end
 end
 
---- Draws the smooth ring's auto-release marker: a tick across the ring at its progress, clockwise
--- from the top, as two triangles.
+--- Draws one of the smooth ring's markers, the auto-release or the critical chance marker: a tick
+-- across the ring at its progress, clockwise from the top, as two triangles.
 -- userdata: gui gui to draw in
 -- number: scale UI scale
 -- number: x ring centre x in pixels
 -- number: y ring centre y in pixels
 -- number: progress marker progress from 0 to 1
+-- number: marker_half_length half the tick's length across the ring at 1080p
 -- int: layer draw layer
 -- userdata: color marker colour
-HudElementPerfectThrust._draw_smooth_marker = function (self, gui, scale, x, y, progress, layer, color)
+HudElementPerfectThrust._draw_smooth_marker = function (self, gui, scale, x, y, progress, marker_half_length, layer, color)
     local angle = progress * TAU
     local s = math_sin(angle)
     local c = math_cos(angle)
     local radius = self._radius * scale
-    local half_length = self._smooth_marker_half_length * scale
+    local half_length = marker_half_length * scale
     local half_width = self._smooth_marker_half_width * scale
     local center_x = x + radius * s
     local center_y = y - radius * c
@@ -1025,9 +1145,14 @@ HudElementPerfectThrust._hide = function (self)
     self._heavy_seen = false
     self._smooth_fill = 0
     self._smooth_marker = -1
+    self._smooth_crit_marker = -1
 
     if self._sized_marker > 0 then
         self:_resize_marker(0)
+    end
+
+    if self._sized_crit_marker > 0 then
+        self:_resize_crit_marker(0)
     end
 
     if self._pulse_remaining > 0 then
@@ -1044,12 +1169,11 @@ HudElementPerfectThrust._hide = function (self)
     widget.dirty = true
 end
 
---- Applies one ring's style, position, radius, thickness, auto-release marker size and colour
--- settings.
+--- Applies one ring's style, position, radius, thickness, marker size and colour settings.
 -- Records the settings version and the ring it applied, so `update` only calls it again after a
 -- change or when the other ring is shown. A ring set to the smooth style is drawn segmented until
 -- `PerfectThrust.lua` reports the smooth ring's material loaded, which bumps the settings version.
--- Leaving the segmented style first gives the auto-release marker's segment its normal size back;
+-- Leaving the segmented style first gives the markers' segments their normal size back;
 -- the widgets of the style left are no longer drawn, and the style entered is fully redrawn.
 -- tab: settings `mod._settings`
 -- tab: keys setting ids of the ring's settings, an entry of `RING_KEYS`
@@ -1064,6 +1188,10 @@ HudElementPerfectThrust._apply_display_settings = function (self, settings, keys
             self:_resize_marker(0)
         end
 
+        if self._sized_crit_marker > 0 then
+            self:_resize_crit_marker(0)
+        end
+
         self._smooth = smooth
     end
 
@@ -1072,6 +1200,7 @@ HudElementPerfectThrust._apply_display_settings = function (self, settings, keys
     self._radius = settings[keys.ring_radius] or RingSettings.default_value("ring_radius")
     self._thickness = settings[keys.ring_thickness] or RingSettings.default_value("ring_thickness")
     self._marker_size_scale = settings[keys.auto_release_marker_size] or RingSettings.default_value("auto_release_marker_size")
+    self._crit_marker_size_scale = settings[keys.crit_marker_size] or RingSettings.default_value("crit_marker_size")
     self._pulse_remaining = 0
 
     _copy_setting_color(self._dim_color, settings[keys.unfilled_color], SEG_DIM_COLOR)
@@ -1080,6 +1209,7 @@ HudElementPerfectThrust._apply_display_settings = function (self, settings, keys
     _copy_setting_color(self._ready_color, settings[keys.ready_color], SEG_READY_COLOR)
     _copy_setting_color(self._pulse_color, settings[keys.ready_pulse_color], SEG_READY_COLOR)
     _copy_setting_color(self._marker_color, settings[keys.auto_release_marker_color], SEG_MARKER_COLOR)
+    _copy_setting_color(self._crit_marker_color, settings[keys.crit_marker_color], SEG_CRIT_MARKER_COLOR)
 
     if smooth then
         self:_apply_smooth_settings()

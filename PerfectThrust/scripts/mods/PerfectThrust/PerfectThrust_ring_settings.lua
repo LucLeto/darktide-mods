@@ -3,11 +3,13 @@
 -- or smooth), crosshair following, size, thickness, offsets, READY pulse and colours. The melee
 -- ring's settings use the plain setting ids, the aiming ring's the same ids with `ADS_PREFIX`; the
 -- aiming ring has no heavy attack available colour and no auto-release marker colour or size, as
--- it never shows either. This module is the single source of their DMF widget
+-- it never shows either, and only the aiming ring has the 100% critical chance marker's colour and
+-- size. This module is the single source of their DMF widget
 -- definitions and defaults: `PerfectThrust_data.lua` builds both settings groups from it,
 -- `PerfectThrust.lua` the settings cache, and the HUD element looks up the setting ids of the ring
 -- it shows. The aiming ring reuses the melee ring's titles and tooltips, except for the few texts
--- in `AIM_TEXT_IDS` that have their own `ads_` localization.
+-- in `AIM_TEXT_IDS` that have their own `ads_` localization; its own settings' texts have the
+-- unprefixed ids.
 --
 -- DMF loads the data file before the mod script, so both load this module through
 -- `mod:io_dofile`; `PerfectThrust.lua` stores it as `mod._ring_settings` for the HUD element.
@@ -39,7 +41,9 @@ local APPEARANCE_IDS = {
     "ready_color",
     "ready_pulse_color",
     "auto_release_marker_color",
-    "auto_release_marker_size"
+    "auto_release_marker_size",
+    "crit_marker_color",
+    "crit_marker_size"
 }
 
 RingSettings.APPEARANCE_IDS = APPEARANCE_IDS
@@ -56,6 +60,12 @@ local WINDUP_ONLY = {
     heavy_available_color = true,
     auto_release_marker_color = true,
     auto_release_marker_size = true
+}
+
+--- Ring settings only the aiming ring has.
+local AIM_ONLY = {
+    crit_marker_color = true,
+    crit_marker_size = true
 }
 
 --- Localization ids the aiming ring has its own `ads_` text for; its other titles and tooltips
@@ -162,6 +172,20 @@ local DEFINITIONS = {
         range = { 1, 4 },
         decimals_number = 1,
         step_size_value = 0.1
+    },
+    crit_marker_color = {
+        type = "color",
+        -- Cyan.
+        default_value = { 255, 64, 224, 255 },
+        has_alpha = true
+    },
+    crit_marker_size = {
+        type = "numeric",
+        -- Times the ring thickness.
+        default_value = 1.5,
+        range = { 1, 4 },
+        decimals_number = 1,
+        step_size_value = 0.1
     }
 }
 
@@ -193,7 +217,11 @@ end
 -- string: id melee setting id
 -- treturn: bool
 local function _has_setting(prefix, id)
-    return prefix == "" or not WINDUP_ONLY[id]
+    if prefix == "" then
+        return not AIM_ONLY[id]
+    end
+
+    return not WINDUP_ONLY[id]
 end
 
 --- Returns the localization id of a ring setting's title or tooltip.
@@ -278,7 +306,7 @@ RingSettings.add_settings = function (settings, setting_ids)
 end
 
 --- Returns the setting id one ring reads for each ring setting, by melee id. A setting the ring
--- does not have maps to the melee ring's, so every lookup finds a value.
+-- does not have maps to the other ring's, so every lookup finds a value.
 -- string: prefix `""` for the melee ring or `ADS_PREFIX` for the aiming ring
 -- treturn: tab setting ids by melee id
 RingSettings.keys = function (prefix)
@@ -287,7 +315,13 @@ RingSettings.keys = function (prefix)
     for i = 1, #SETTING_IDS do
         local id = SETTING_IDS[i]
 
-        keys[id] = _has_setting(prefix, id) and prefix .. id or id
+        if _has_setting(prefix, id) then
+            keys[id] = prefix .. id
+        elseif AIM_ONLY[id] then
+            keys[id] = ADS_PREFIX .. id
+        else
+            keys[id] = id
+        end
     end
 
     return keys

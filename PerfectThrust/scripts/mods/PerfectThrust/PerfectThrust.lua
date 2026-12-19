@@ -12,7 +12,9 @@
 -- (`PerfectThrust_tracker.lua`) as `mod._tracker` and feeds it from `hook_safe` hooks on the
 -- melee windup actions, which only observe the game: no input, timing or buff is changed. Loads
 -- the aim tracker (`PerfectThrust_aim_tracker.lua`) as `mod._aim_tracker`, which needs no hooks:
--- the HUD element polls it while aiming down sights. Registers the ring HUD element
+-- the HUD element polls it while aiming down sights. Only for debug output, and only once that is
+-- turned on, it hooks the start of shoot actions with `hook_safe`, so the aim tracker can log the
+-- game's own critical strike chance at each aimed shot. Registers the ring HUD element
 -- (`ui/PerfectThrust_hud_element.lua`).
 -- module: PerfectThrust
 -- author: LucLeto
@@ -35,6 +37,7 @@ local settings = {
     show_heavy_threshold = true,
     show_auto_release_marker = true,
     show_ads_blessings = true,
+    show_crit_marker = true,
     debug_logging = false
 }
 
@@ -44,6 +47,7 @@ local SETTING_IDS = {
     "show_heavy_threshold",
     "show_auto_release_marker",
     "show_ads_blessings",
+    "show_crit_marker",
     "debug_logging"
 }
 
@@ -177,9 +181,35 @@ local function request_smooth_ring_material()
     end
 end
 
+-- ----------------------------------------------------------------------------
+-- Debug hook
+-- ----------------------------------------------------------------------------
+
+--- Whether the shoot actions' start is hooked for the debug output. The hook is installed the first
+-- time debug output is on and then stays, as DMF cannot remove a hook; until then, players who never
+-- turn debug output on run the game's shots without it.
+local shoot_debug_hooked = false
+
+--- Hooks the start of shoot actions once debug output is on, so the aim tracker can log the game's
+-- own critical strike chance at each aimed shot next to the 100% critical chance marker.
+-- `ActionShoot.start` rolls that critical strike; the hit-scan and pellet shots of every weapon with
+-- Surgical reach it through `super.start`. The handler only reads; it looks the aim tracker up on
+-- each call, as this runs before the tracker is loaded.
+local function install_debug_hook()
+    if shoot_debug_hooked or not settings.debug_logging then
+        return
+    end
+
+    shoot_debug_hooked = true
+
+    mod:hook_safe(CLASS.ActionShoot, "start", function (self)
+        mod._aim_tracker.on_shoot_start(self)
+    end)
+end
+
 --- Reads every cached setting from DMF and bumps the settings version.
 -- A setting DMF returns nil for keeps its current value. Then holds the smooth ring's package if a
--- ring now uses the smooth style.
+-- ring now uses the smooth style, and hooks the shots for the debug output once it is on.
 local function refresh_settings()
     for i = 1, #SETTING_IDS do
         local setting_id = SETTING_IDS[i]
@@ -193,14 +223,16 @@ local function refresh_settings()
     mod._settings_version = mod._settings_version + 1
 
     request_smooth_ring_material()
+    install_debug_hook()
 end
 
 migrate_ring_opacity()
 refresh_settings()
 
 --- DMF callback for a changed setting.
--- Updates the cached value of a known setting, bumps the settings version and holds the smooth
--- ring's package if a ring now uses the smooth style; a nil setting id refreshes every setting.
+-- Updates the cached value of a known setting, bumps the settings version, holds the smooth
+-- ring's package if a ring now uses the smooth style and hooks the shots once debug output is on; a
+-- nil setting id refreshes every setting.
 -- ?string: setting_id changed setting
 mod.on_setting_changed = function (setting_id)
     if setting_id == nil then
@@ -222,6 +254,7 @@ mod.on_setting_changed = function (setting_id)
     mod._settings_version = mod._settings_version + 1
 
     request_smooth_ring_material()
+    install_debug_hook()
 end
 
 -- ----------------------------------------------------------------------------
