@@ -4,9 +4,9 @@ This file is generated automatically. Commit links identify the exact upstream r
 
 | Mod | Source repository | Branch | Commit |
 | --- | --- | --- | --- |
-| Radar | [LucLeto/darktide-mods-radar](https://github.com/LucLeto/darktide-mods-radar) | main | [`e82ff70`](https://github.com/LucLeto/darktide-mods-radar/commit/e82ff70c2cd2a98a369e71adcc941676ccd6be86) |
+| Radar | [LucLeto/darktide-mods-radar](https://github.com/LucLeto/darktide-mods-radar) | main | [`72d9b3f`](https://github.com/LucLeto/darktide-mods-radar/commit/72d9b3f9dca140ccfc9c7a6f616bb363b8a372b4) |
 | Icon Browser | [LucLeto/darktide-mods-icon-browser](https://github.com/LucLeto/darktide-mods-icon-browser) | main | [`b00d201`](https://github.com/LucLeto/darktide-mods-icon-browser/commit/b00d20173e51f90d3ca2eae7a3fd8b66f58b55c9) |
-| Overflow Meter | [LucLeto/darktide-mods-overflow-meter](https://github.com/LucLeto/darktide-mods-overflow-meter) | main | [`dbaee03`](https://github.com/LucLeto/darktide-mods-overflow-meter/commit/dbaee03e83de5ad3f78d7bd314cbc7f6a03c8600) |
+| Overflow Meter | [LucLeto/darktide-mods-overflow-meter](https://github.com/LucLeto/darktide-mods-overflow-meter) | main | [`bd26ca4`](https://github.com/LucLeto/darktide-mods-overflow-meter/commit/bd26ca42fbdc9474c4c1afa6919778b5fd7c1d05) |
 | Show CJK Glyphs Plus | [LucLeto/darktide-mods-show-cjk-glyphs-plus](https://github.com/LucLeto/darktide-mods-show-cjk-glyphs-plus) | main | [`4a1e777`](https://github.com/LucLeto/darktide-mods-show-cjk-glyphs-plus/commit/4a1e777bd6ad969d5a4df77e5f71e6d3e6ff03db) |
 | Perfect Thrust | [LucLeto/darktide-mods-perfect-thrust](https://github.com/LucLeto/darktide-mods-perfect-thrust) | main | [`3e54064`](https://github.com/LucLeto/darktide-mods-perfect-thrust/commit/3e540648c76f7df1bb3305c6f35f7c3405cd9a66) |
 | Boss Health Fix | [LucLeto/darktide-mods-boss-health-fix](https://github.com/LucLeto/darktide-mods-boss-health-fix) | main | [`f20a066`](https://github.com/LucLeto/darktide-mods-boss-health-fix/commit/f20a06615089c8535f87a0771037a5dd658602e8) |

@@ -436,12 +436,15 @@ mod.scoreboard_rows = {
 }
 
 -- The meter and the mission summary panel. The `alive` visibility group is also true in the
--- hub, so the element checks the game mode itself.
+-- hub, so the element checks the game mode itself. In an Expedition's danger zones (airstrikes, a
+-- landing Valkyrie) the game uses a group of its own instead, also for a player who just died there,
+-- so the element checks that too.
 mod:register_hud_element({
     class_name = "HudElementOverflowMeter",
     filename = "OverflowMeter/scripts/mods/OverflowMeter/ui/OverflowMeter_hud_element",
     use_hud_scale = true,
     visibility_groups = {
+        "player_in_danger_zone",
         "alive"
     }
 })

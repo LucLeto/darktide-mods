@@ -541,9 +541,8 @@ HudElementOverflowMeter.update = function (self, dt, t, ui_renderer, render_sett
         return
     end
 
-    local alive_units = ALIVE
-
-    if not alive_units or not alive_units[self._ctx.unit] then
+    -- `ALIVE` would stay true for the seconds a dead player's body stays.
+    if not HEALTH_ALIVE[self._ctx.unit] then
         self._supported = false
         self._guard_timer = 0
 
@@ -616,12 +615,6 @@ end
 -- tab: settings cached settings
 -- treturn: bool
 HudElementOverflowMeter._check_supported = function (self, settings)
-    local alive_units = ALIVE
-
-    if not alive_units then
-        return false
-    end
-
     local state_managers = Managers.state
     local game_mode_manager = state_managers and state_managers.game_mode
 
@@ -644,7 +637,7 @@ HudElementOverflowMeter._check_supported = function (self, settings)
 
     local player_unit = player.player_unit
 
-    if not player_unit or not alive_units[player_unit] then
+    if not player_unit or not HEALTH_ALIVE[player_unit] then
         return false
     end
 
