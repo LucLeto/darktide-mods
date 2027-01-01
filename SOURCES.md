@@ -4,7 +4,7 @@ This file is generated automatically. Commit links identify the exact upstream r
 
 | Mod | Source repository | Branch | Commit |
 | --- | --- | --- | --- |
-| Radar | [LucLeto/darktide-mods-radar](https://github.com/LucLeto/darktide-mods-radar) | main | [`72d9b3f`](https://github.com/LucLeto/darktide-mods-radar/commit/72d9b3f9dca140ccfc9c7a6f616bb363b8a372b4) |
+| Radar | [LucLeto/darktide-mods-radar](https://github.com/LucLeto/darktide-mods-radar) | main | [`8881e86`](https://github.com/LucLeto/darktide-mods-radar/commit/8881e86c580869c8d42f3dd3bff6b993fd9faa0f) |
 | Icon Browser | [LucLeto/darktide-mods-icon-browser](https://github.com/LucLeto/darktide-mods-icon-browser) | main | [`b00d201`](https://github.com/LucLeto/darktide-mods-icon-browser/commit/b00d20173e51f90d3ca2eae7a3fd8b66f58b55c9) |
 | Overflow Meter | [LucLeto/darktide-mods-overflow-meter](https://github.com/LucLeto/darktide-mods-overflow-meter) | main | [`bd26ca4`](https://github.com/LucLeto/darktide-mods-overflow-meter/commit/bd26ca42fbdc9474c4c1afa6919778b5fd7c1d05) |
 | Show CJK Glyphs Plus | [LucLeto/darktide-mods-show-cjk-glyphs-plus](https://github.com/LucLeto/darktide-mods-show-cjk-glyphs-plus) | main | [`4a1e777`](https://github.com/LucLeto/darktide-mods-show-cjk-glyphs-plus/commit/4a1e777bd6ad969d5a4df77e5f71e6d3e6ff03db) |
